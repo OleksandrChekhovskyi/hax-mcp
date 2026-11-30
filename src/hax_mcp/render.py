@@ -16,6 +16,8 @@ from .text import dump_json, one_line, sanitize_text
 
 SIGNATURE_PARAMS: Final = 8
 SUMMARY_CHARS: Final = 120
+COMPOSITIONS: Final = ("anyOf", "oneOf", "allOf")
+SCHEMA_HINT: Final = "additional constraints: see --json"
 
 
 def resolve_ref(ref: str, defs: JsonObject) -> JsonValue:
@@ -25,10 +27,32 @@ def resolve_ref(ref: str, defs: JsonObject) -> JsonValue:
     return None
 
 
+def field_choice_rule(schema: JsonObject) -> str:
+    keys = schema.keys() & COMPOSITIONS
+    if len(keys) != 1 or "allOf" in keys:
+        return ""
+    key = keys.pop()
+    options = schema[key]
+    if not isinstance(options, list) or not options:
+        return ""
+    names = []
+    for option in options:
+        if not isinstance(option, dict) or option.keys() != {"required"}:
+            return ""
+        required = option["required"]
+        if not isinstance(required, list) or len(required) != 1 or not isinstance(required[0], str):
+            return ""
+        names.append(required[0])
+    if key == "oneOf" and len(set(names)) != len(names):
+        return ""
+    count = "exactly one" if key == "oneOf" else "at least one"
+    return f"{count} of: {', '.join(names)}"
+
+
 def schema_type(schema: JsonValue, defs: JsonObject, depth: int = 0) -> str:
     """A compact TypeScript-like type for a JSON Schema, inlining objects up to depth 3."""
     if not isinstance(schema, dict):
-        return "any"
+        return "never" if schema is False else "any"
     ref = schema.get("$ref")
     if isinstance(ref, str):
         target = resolve_ref(ref, defs)
@@ -41,18 +65,31 @@ def schema_type(schema: JsonValue, defs: JsonObject, depth: int = 0) -> str:
     if isinstance(enum, list) and enum:
         values = [json.dumps(value, ensure_ascii=False) for value in enum[:12]]
         return " | ".join(values + (["…"] if len(enum) > 12 else []))
-    for key in ("anyOf", "oneOf"):
-        options = schema.get(key)
-        if isinstance(options, list) and options:
-            types = dict.fromkeys(schema_type(option, defs, depth + 1) for option in options)
-            return " | ".join(types)
     kind = schema.get("type")
+    properties = schema.get("properties")
+    compositions = schema.keys() & COMPOSITIONS
+    if compositions:
+        rule = field_choice_rule(schema)
+        if len(compositions) == 1 and not rule and not properties and "allOf" not in compositions:
+            options = schema[next(iter(compositions))]
+            if isinstance(options, list) and options:
+                types = dict.fromkeys(schema_type(option, defs, depth + 1) for option in options)
+                if "any" not in types:
+                    return " | ".join(types)
+        base = {k: v for k, v in schema.items() if k not in compositions}
+        shape = schema_type(base, defs, depth)
+        if kind is None and properties:
+            shape = f"if object: {shape}"
+        if kind != "object":
+            rule = ""
+        return f"{shape} ({rule or SCHEMA_HINT})"
     if isinstance(kind, list):
         return " | ".join(one_line(k) for k in kind)
     if kind == "array":
+        if schema.get("prefixItems"):
+            return "array"
         item = schema_type(schema.get("items"), defs, depth + 1)
         return f"({item})[]" if " | " in item else f"{item}[]"
-    properties = schema.get("properties")
     if isinstance(properties, dict) and properties and depth < 3:
         required = schema.get("required")
         required = required if isinstance(required, list) else []
@@ -124,6 +161,10 @@ def format_tool(tool: JsonObject) -> str:
             text = one_line(schema.get("description"))
             line += f" — {text}" if text else ""
         lines.append(line)
+    root = tool.get("inputSchema")
+    if isinstance(root, dict) and root.keys() & COMPOSITIONS:
+        rule = field_choice_rule(root)
+        lines.append(f"  Requires {rule}" if rule else f"  {SCHEMA_HINT}")
     annotations = tool.get("annotations")
     if isinstance(annotations, dict):
         if annotations.get("readOnlyHint") is True:

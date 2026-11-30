@@ -15,8 +15,10 @@ hax-mcp show <server> <tool>...          # descriptions and parameter types
 hax-mcp call <server> <tool> '{"key": "value"}'
 ```
 
-`tools` output is line-oriented; filter it with `grep -i`. In signatures and parameter lists, `?`
-marks optional parameters. `call` takes one JSON object, or `-` to read it from stdin.
+- `tools` lists one tool per line; filter with `grep -i`. A `?` marks an optional parameter.
+- `show` summarizes parameter types. If it says `see --json` or an argument is unclear, run
+  `hax-mcp show <server> <tool> --json` and check `inputSchema` for the full rules.
+- `call` takes one JSON object. Pass `-` to read it from stdin.
 
 Output is text for reading, with JSON pretty-printed. For scripting, add `--json` to get the raw
 result (`.content[].text`, `.structuredContent`) and use `jq`, for example to pass one tool's

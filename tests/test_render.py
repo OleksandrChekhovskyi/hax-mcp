@@ -15,6 +15,16 @@ class SchemaTests(unittest.TestCase):
             ({"enum": ["a", "b"]}, '"a" | "b"'),
             ({"type": "array", "items": {"enum": [1, 2]}}, "(1 | 2)[]"),
             ({"anyOf": [{"type": "string"}, {"type": "null"}]}, "string | null"),
+            (
+                {
+                    "type": "object",
+                    "oneOf": [
+                        {"properties": {"a": {"type": "string"}}, "required": ["a"]},
+                        {"properties": {"b": {"type": "integer"}}, "required": ["b"]},
+                    ],
+                },
+                "{a: string} | {b: integer}",
+            ),
             ({"$ref": "#/$defs/Label"}, "{id?: string}"),
             ({"$ref": "https://example.com/schema"}, "schema"),
             (
@@ -23,9 +33,41 @@ class SchemaTests(unittest.TestCase):
             ),
             ({"type": ["string", "integer"]}, "string | integer"),
             ({}, "any"),
+            (True, "any"),
+            (False, "never"),
+            ({"type": "array", "prefixItems": [{"type": "integer"}], "items": False}, "array"),
         ]
         for schema, expected in cases:
             self.assertEqual(render.schema_type(schema, defs, 1), expected)
+
+    def test_typeless_choice_shows_fields_only_for_object_values(self) -> None:
+        ref = {
+            "properties": {"name": {"type": "string"}, "id": {"type": "integer"}},
+            "anyOf": [{"required": ["name"]}, {"required": ["id"]}],
+        }
+        self.assertEqual(
+            render.schema_type(ref, {}, 1),
+            "if object: {name?: string, id?: integer} (additional constraints: see --json)",
+        )
+
+    def test_sibling_unions_keep_declared_fields_and_defer_constraints(self) -> None:
+        ref = {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "id": {"type": "integer"},
+                "scope": {"type": "string"},
+            },
+            "anyOf": [{"required": ["name", "scope"]}, {"required": ["id", "scope"]}],
+            "oneOf": [{"required": ["name"]}, {"required": ["id"]}],
+        }
+        self.assertEqual(
+            render.schema_type(ref, {}, 1),
+            "{name?: string, id?: integer, scope?: string} (additional constraints: see --json)",
+        )
+        root = render.format_tool({"name": "lookup", "inputSchema": ref})
+        self.assertIn("additional constraints: see --json", root)
+        self.assertNotIn("exactly one", root)
 
     def test_deep_objects_collapse(self) -> None:
         deep = {"type": "object", "properties": {"a": {"type": "object", "properties": {}}}}
@@ -48,6 +90,48 @@ class ToolTests(unittest.TestCase):
     def test_summary_takes_first_sentence_within_limit(self) -> None:
         self.assertEqual(render.summary("First.\nSecond."), "First.")
         self.assertEqual(len(render.summary("x" * 500)), render.SUMMARY_CHARS)
+
+    def test_tool_details_show_field_choices_and_types(self) -> None:
+        ref = {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "id": {"anyOf": [{"type": "integer"}, {"type": "string"}]},
+            },
+        }
+        for key, rule in [("oneOf", "exactly one"), ("anyOf", "at least one")]:
+            with self.subTest(key=key):
+                schema = {**ref, key: [{"required": ["name"]}, {"required": ["id"]}]}
+                tool = {
+                    "name": "lookup",
+                    "inputSchema": {"properties": {"ref": schema}, "required": ["ref"]},
+                }
+                self.assertIn(
+                    f"  ref: {{name?: string, id?: integer | string}} ({rule} of: name, id)",
+                    render.format_tool(tool).splitlines(),
+                )
+
+    def test_tool_details_show_choices_between_top_level_parameters(self) -> None:
+        for key, rule in [("oneOf", "exactly one"), ("anyOf", "at least one")]:
+            with self.subTest(key=key):
+                schema = {
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}, "id": {"type": "integer"}},
+                    key: [{"required": ["name"]}, {"required": ["id"]}],
+                }
+                tool = {"name": "lookup", "inputSchema": schema}
+                self.assertEqual(render.format_tools([tool]), "lookup(name?, id?)")
+                self.assertIn(f"  Requires {rule} of: name, id", render.format_tool(tool).splitlines())
+
+    def test_repeated_one_of_branches_do_not_suggest_a_field_choice(self) -> None:
+        schema = {
+            "type": "object",
+            "properties": {"name": {"type": "string"}, "id": {"type": "integer"}},
+            "oneOf": [{"required": [name]} for name in ("name", "name", "id")],
+        }
+        self.assertNotIn("exactly one", render.schema_type(schema, {}))
+        tool = {"name": "lookup", "inputSchema": schema}
+        self.assertNotIn("exactly one", render.format_tool(tool))
 
     def test_tool_details_include_defaults_and_hints(self) -> None:
         self.assertEqual(
