@@ -317,6 +317,11 @@ class FakeTty:
         os.close(self.write_fd)
 
 
+class TerminalOutput(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
 class McpTestCase(unittest.TestCase):
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
@@ -382,8 +387,11 @@ class McpTestCase(unittest.TestCase):
         with auth.locked_credentials() as credentials:
             credentials["remote"] = entry
 
-    def run_cli(self, *args: str, stdin: Optional[Any] = None) -> tuple[int, str, str]:
-        stdout, stderr = io.StringIO(), io.StringIO()
+    def run_cli(
+        self, *args: str, stdin: Optional[Any] = None, terminal: bool = False
+    ) -> tuple[int, str, str]:
+        stdout = TerminalOutput() if terminal else io.StringIO()
+        stderr = io.StringIO()
         with mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", stderr):
             with mock.patch("sys.stdin", stdin or io.StringIO()):
                 try:

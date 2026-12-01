@@ -32,6 +32,21 @@ class CommandTests(McpTestCase):
             ],
         )
 
+    def test_terminal_gets_a_colored_tool_overview_but_raw_json(self) -> None:
+        self.serve()
+        with mock.patch.dict(os.environ, {"COLUMNS": "200", "TERM": "xterm"}):
+            os.environ.pop("NO_COLOR", None)
+            overview = self.run_cli("tools", "remote", terminal=True)[1]
+            raw = self.run_cli("tools", "remote", "--json", terminal=True)[1]
+        self.assertEqual(
+            overview.splitlines()[:2],
+            [
+                "\x1b[1mecho\x1b[0m\x1b[36m(text: string, count?: integer)\x1b[0m",
+                "  \x1b[2mEcho the arguments back.\x1b[0m",
+            ],
+        )
+        self.assertEqual(json.loads(raw), TOOLS)
+
     def test_call_prints_readable_output(self) -> None:
         self.serve()
         code, stdout, _ = self.run_cli("call", "remote", "echo", '{"text": "hi"}')

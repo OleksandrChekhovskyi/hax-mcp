@@ -17,7 +17,7 @@ from . import JsonObject, JsonValue, McpError
 from .broker import build_id, lock_path, log_path, read_message, socket_path, write_message
 from .config import LocalServer, project_dir, state_dir
 from .protocol import message_result
-from .text import one_line
+from .text import PLAIN, Role, Style, one_line, write_diagnostic
 
 SOURCE_DIR: Final = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 START_TIMEOUT_S: Final = 10
@@ -119,7 +119,7 @@ def open_broker() -> BrokerLink:
         link.close()
         if stopped:
             names = ", ".join(sorted({str(entry["name"]) for entry in stopped}))
-            print(f"hax-mcp: restarted local servers after an update: {names}", file=sys.stderr)
+            write_diagnostic(f"restarted local servers after an update: {names}", Role.WARN)
     with start_lock():
         found = try_connect()
         if found is None:
@@ -164,7 +164,7 @@ class LocalSession:
         )
         notice = reply.get("notice")
         if isinstance(notice, str):
-            print(f"hax-mcp: {notice}", file=sys.stderr)
+            write_diagnostic(notice, Role.WARN)
         message = reply.get("message")
         if not isinstance(message, dict):
             raise McpError(f"{self.name}: malformed broker reply")
@@ -233,7 +233,7 @@ def group_memory_kib(groups: set[int]) -> dict[int, int]:
     return totals
 
 
-def format_status(instances: Sequence[JsonObject]) -> str:
+def format_status(instances: Sequence[JsonObject], style: Style = PLAIN) -> str:
     if not instances:
         return "no local servers are running"
     now = time.time()
@@ -253,6 +253,7 @@ def format_status(instances: Sequence[JsonObject]) -> str:
             )
         )
     widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
-    return "\n".join(
+    lines = [
         "  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip() for row in rows
-    )
+    ]
+    return "\n".join([style(lines[0], Role.QUIET), *lines[1:]])

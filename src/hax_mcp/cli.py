@@ -26,7 +26,17 @@ from .login import login
 from .protocol import Session, call_tool, find_tool, list_tools
 from .render import format_result, format_tool, format_tools
 from .stdio import launch
-from .text import dump_json, sanitize_text, write_output
+from .text import (
+    PLAIN,
+    Role,
+    Style,
+    dump_json,
+    sanitize_text,
+    terminal_columns,
+    terminal_style,
+    write_diagnostic,
+    write_output,
+)
 from .transport import HEADER_NAME
 
 
@@ -71,30 +81,31 @@ def check_server(name: str) -> str:
     return f"added {name} ({count} tools)"
 
 
-def format_servers() -> str:
+def format_servers(style: Style = PLAIN) -> str:
     config = load_config()
     if not config:
         return f"no servers configured in {config_path()}"
     credentials = read_credentials()
     lines = []
     for name, entry in config.items():
+        label = style(name, Role.NAME)
         command, args = entry.get("command"), entry.get("args", [])
         if isinstance(command, str):
             words = [command, *args] if isinstance(args, list) else [command]
-            lines.append(f"{name}  {shlex.join(str(word) for word in words)}")
+            lines.append(f"{label}  {shlex.join(str(word) for word in words)}")
             continue
         url = entry.get("url")
         if not isinstance(url, str):
-            lines.append(f"{name}  (invalid: no url or command)")
+            lines.append(f"{label}  {style('(invalid: no url or command)', Role.ERROR)}")
             continue
         headers = entry.get("headers")
         if isinstance(headers, dict) and any(k.lower() == "authorization" for k in headers):
-            state = "  [token]"
+            state = "  " + style("[token]", Role.OK)
         elif name in credentials:
-            state = "  [logged in]"
+            state = "  " + style("[logged in]", Role.OK)
         else:
             state = ""
-        lines.append(f"{name}  {url}{state}")
+        lines.append(f"{label}  {url}{state}")
     return "\n".join(lines)
 
 
@@ -117,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
     commands.add_parser("servers", help="list configured servers")
 
-    tools = commands.add_parser("tools", help="list a server's tools, one per line")
+    tools = commands.add_parser("tools", help="list a server's tools")
     tools.add_argument("server")
     tools.add_argument("--json", action="store_true", help="write tool definitions as JSON")
 
@@ -187,8 +198,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    style = terminal_style(sys.stdout)
     if args.command == "servers":
-        write_output(format_servers())
+        write_output(format_servers(style), style=style)
         return 0
     if args.command == "add":
         target: list[str] = args.target
@@ -212,7 +224,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"removed {args.server}")
         return 0
     if args.command == "status":
-        write_output(format_status(running()))
+        write_output(format_status(running(), style), style=style)
         return 0
     if args.command == "stop":
         stopped = stop(args.server, args.dir)
@@ -240,7 +252,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     with open_session(server) as session:
         if args.command == "tools":
             tools = list_tools(session)
-            write_output(dump_json(tools) if args.json else format_tools(tools), args.json)
+            if args.json:
+                write_output(dump_json(tools), raw=True)
+            else:
+                write_output(format_tools(tools, style, terminal_columns()), style=style)
             return 0
         if args.command == "show":
             tools = list_tools(session)
@@ -248,7 +263,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.json:
                 write_output("\n".join(dump_json(tool) for tool in selected), raw=True)
             else:
-                write_output("\n\n".join(format_tool(tool) for tool in selected))
+                text = "\n\n".join(format_tool(tool, style) for tool in selected)
+                write_output(text, style=style)
             return 0
 
         result = call_tool(session, args.tool, read_arguments(args.arguments))
@@ -259,7 +275,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             text = format_result(result) or "tool reported an error"
             print(sanitize_text(text), file=sys.stderr)
         else:
-            write_output(format_result(result))
+            write_output(format_result(result, style), style=style)
         return 1 if failed else 0
 
 
@@ -267,7 +283,7 @@ def run() -> None:
     try:
         raise SystemExit(main())
     except McpError as error:
-        print(f"hax-mcp: {error}", file=sys.stderr)
+        write_diagnostic(str(error), Role.ERROR)
         raise SystemExit(1)
     except KeyboardInterrupt:
         raise SystemExit(130)

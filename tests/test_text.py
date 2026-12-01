@@ -28,6 +28,40 @@ class TextTests(unittest.TestCase):
             text.write_output("a\x1b[2Jb")
         self.assertEqual(stdout.getvalue(), "a[2Jb\n")
 
+    def test_styled_output_keeps_only_color_sequences(self) -> None:
+        stdout = io.StringIO()
+        with mock.patch("sys.stdout", stdout):
+            text.write_output("\x1b[1ma\x1b[0m\x1b[2Jb\x1b[8mc", style=text.Style(color=True))
+        self.assertEqual(stdout.getvalue(), "\x1b[1ma\x1b[0m[2Jb[8mc\n")
+
+    def test_display_width_counts_terminal_columns(self) -> None:
+        self.assertEqual(text.display_width("a界e\u0301"), 4)
+        self.assertEqual(text.display_width("\u0926\u0947\u0916"), 2)
+        self.assertEqual(text.clip("a界bc", 3), "a…")
+        self.assertEqual(text.clip("ab cd", 4), "ab…")
+        self.assertEqual(text.clip("abc", 3), "abc")
+
+    def test_unsized_terminal_has_the_default_width(self) -> None:
+        stdout = mock.Mock(isatty=lambda: True)
+        unsized = os.terminal_size((0, 0))
+        with mock.patch("sys.stdout", stdout), mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch("shutil.get_terminal_size", return_value=unsized):
+                self.assertEqual(text.terminal_columns(), 80)
+
+    def test_color_needs_a_terminal_without_opt_outs(self) -> None:
+        cases = [
+            ({}, True, True),
+            ({}, False, False),
+            ({"NO_COLOR": "1"}, True, False),
+            ({"NO_COLOR": ""}, True, True),
+            ({"TERM": "dumb"}, True, False),
+            ({"AI_AGENT": "hax"}, True, False),
+        ]
+        for environment, tty, color in cases:
+            stream = mock.Mock(isatty=lambda tty=tty: tty)
+            with mock.patch.dict(os.environ, environment, clear=True):
+                self.assertEqual(text.terminal_style(stream).color, color, environment)
+
 
 if __name__ == "__main__":
     unittest.main()

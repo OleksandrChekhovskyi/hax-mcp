@@ -8,12 +8,22 @@ import mimetypes
 import os
 import re
 import tempfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Final, Optional, cast
 
 from . import JsonObject, JsonValue
-from .text import AGENT_LINE_BYTES, dump_json, one_line, sanitize_text
+from .text import (
+    AGENT_LINE_BYTES,
+    PLAIN,
+    Role,
+    Style,
+    clip,
+    display_width,
+    dump_json,
+    one_line,
+    sanitize_text,
+)
 
 SIGNATURE_PARAMS: Final = 8
 SUMMARY_CHARS: Final = 120
@@ -218,39 +228,52 @@ def parameters(tool: JsonObject) -> tuple[JsonObject, list[str], JsonObject]:
 
 
 def signature(
-    tool: JsonObject, limit: Optional[int] = None, typed_bytes: Optional[int] = None
+    tool: JsonObject,
+    limit: Optional[int] = None,
+    budget: Optional[int] = None,
+    measure: Callable[[str], int] = utf8_bytes,
+    style: Style = PLAIN,
 ) -> str:
-    """The tool's name and parameters, required ones first. With `typed_bytes`, the parameters carry
-    brief types, the longest abbreviated until the signature fits in that many bytes, or none when
-    even abbreviated types do not fit."""
+    """The tool's name and parameters, required ones first. With a `budget` for the unstyled
+    signature's `measure`, the parameters carry brief types, the longest abbreviated until it fits,
+    or none when even abbreviated types do not fit."""
     properties, required, defs = parameters(tool)
     names = sorted(properties, key=lambda name: name not in required)
     shown = names if limit is None else names[:limit]
     types: dict[str, str] = {}
 
-    def text() -> str:
+    def text(style: Style = PLAIN) -> str:
         params = []
         for name in shown:
             param = name if name in required else f"{name}?"
             params.append(f"{param}: {types[name]}" if name in types else param)
         if len(shown) < len(names):
             params.append("…")
-        return f"{tool['name']}({', '.join(params)})"
+        name = style(str(tool["name"]), Role.NAME)
+        return name + style(f"({', '.join(params)})", Role.TYPE)
 
-    if typed_bytes is not None:
+    if budget is not None:
         types = {name: schema_type(properties[name], defs, BRIEF) for name in shown}
         shorter = {name: abbreviation(properties[name], defs) for name in shown}
 
         def savings(name: str) -> int:
-            return utf8_bytes(types[name]) - utf8_bytes(shorter[name])
+            return measure(types[name]) - measure(shorter[name])
 
-        while types and utf8_bytes(text()) > typed_bytes:
+        while types and measure(text()) > budget:
             name = max(types, key=savings)
             if savings(name) <= 0:
                 types = {}
                 break
             types[name] = shorter[name]
-    return text()
+    return text(style)
+
+
+def fitted_signature(tool: JsonObject, columns: int, style: Style) -> str:
+    """The signature that fits in `columns` with the most parameters, or the name alone."""
+    limit = SIGNATURE_PARAMS
+    while limit > 0 and display_width(signature(tool, limit, columns, display_width)) > columns:
+        limit -= 1
+    return signature(tool, limit, columns, display_width, style)
 
 
 def summary(description: object) -> str:
@@ -260,29 +283,40 @@ def summary(description: object) -> str:
     return sentence if len(sentence) <= SUMMARY_CHARS else sentence[: SUMMARY_CHARS - 1] + "…"
 
 
-def format_tools(tools: Sequence[JsonObject]) -> str:
+def format_tools(
+    tools: Sequence[JsonObject], style: Style = PLAIN, columns: Optional[int] = None
+) -> str:
+    """One line per tool, or within terminal `columns`, the signature and an indented summary, each
+    shortened to fit on its own line."""
     lines = []
     for tool in tools:
         text = summary(tool.get("description"))
-        suffix = f" — {text}" if text else ""
-        # Keep each tool on one line where hax splits long ones.
-        typed_bytes = AGENT_LINE_BYTES - len(suffix.encode())
-        lines.append(signature(tool, SIGNATURE_PARAMS, typed_bytes) + suffix)
+        if columns is None:
+            # Keep each tool on one line where hax splits long ones.
+            suffix = f" — {text}" if text else ""
+            budget = AGENT_LINE_BYTES - utf8_bytes(suffix)
+            line = signature(tool, SIGNATURE_PARAMS, budget, utf8_bytes, style)
+            lines.append(line + style(suffix, Role.QUIET))
+            continue
+        lines.append(fitted_signature(tool, columns, style))
+        if text:
+            lines.append("  " + style(clip(text, columns - 2), Role.QUIET))
     return "\n".join(lines) if lines else "(no tools)"
 
 
-def format_tool(tool: JsonObject) -> str:
-    lines = [signature(tool)]
+def format_tool(tool: JsonObject, style: Style = PLAIN) -> str:
+    lines = [signature(tool, style=style)]
     description = sanitize_text(tool.get("description")).strip()
     if description:
         lines.extend(["", description])
     properties, required, defs = parameters(tool)
     if properties:
-        lines.extend(["", "Parameters:"])
+        lines.extend(["", style("Parameters:", Role.HEADING)])
     types = []
     for name, schema in properties.items():
         types.append(fitted_type(schema, defs))
-        line = f"  {name}{'' if name in required else '?'}: {types[-1]}"
+        param = style(name, Role.NAME) + ("" if name in required else "?")
+        line = f"  {param}: {style(types[-1], Role.TYPE)}"
         if isinstance(schema, dict):
             if "default" in schema:
                 line += f" = {json.dumps(schema['default'], ensure_ascii=False)}"
@@ -292,19 +326,20 @@ def format_tool(tool: JsonObject) -> str:
     root = tool.get("inputSchema")
     if isinstance(root, dict) and root.keys() & COMPOSITIONS:
         rule = field_choice_rule(root)
-        lines.append(f"  Requires {rule}" if rule else f"  {SCHEMA_HINT}")
+        lines.append(f"  Requires {rule}" if rule else f"  {style(SCHEMA_HINT, Role.QUIET)}")
     annotations = tool.get("annotations")
     if isinstance(annotations, dict):
         if annotations.get("readOnlyHint") is True:
-            lines.extend(["", "Read-only."])
+            lines.extend(["", style("Read-only.", Role.OK)])
         elif annotations.get("destructiveHint") is True:
-            lines.extend(["", "Destructive."])
+            lines.extend(["", style("Destructive.", Role.ERROR)])
     output = tool.get("outputSchema")
     if isinstance(output, dict):
         types.append(fitted_type(output, schema_defs(output)))
-        lines.extend(["", f"Structured output (--json .structuredContent): {types[-1]}"])
+        label = style("Structured output", Role.HEADING) + " (--json .structuredContent)"
+        lines.extend(["", f"{label}: {style(types[-1], Role.TYPE)}"])
     if any("…" in text for text in types):
-        lines.extend(["", ABBREVIATION_NOTE])
+        lines.extend(["", style(ABBREVIATION_NOTE, Role.QUIET)])
     return "\n".join(lines)
 
 
@@ -328,7 +363,7 @@ def readable_text(value: JsonValue) -> str:
     return text
 
 
-def format_result(result: JsonObject) -> str:
+def format_result(result: JsonObject, style: Style = PLAIN) -> str:
     parts = []
     content = result.get("content")
     for block in content if isinstance(content, list) else []:
@@ -338,19 +373,22 @@ def format_result(result: JsonObject) -> str:
         if kind == "text":
             parts.append(readable_text(block.get("text")))
         elif kind in ("image", "audio"):
-            parts.append(f"[{kind} {save_blob(block.get('data'), block.get('mimeType'))}]")
+            note = f"[{kind} {save_blob(block.get('data'), block.get('mimeType'))}]"
+            parts.append(style(note, Role.QUIET))
         elif kind == "resource_link":
             name = one_line(block.get("name"))
-            parts.append(f"[resource {one_line(block.get('uri'))}{' ' + name if name else ''}]")
+            note = f"[resource {one_line(block.get('uri'))}{' ' + name if name else ''}]"
+            parts.append(style(note, Role.QUIET))
         elif kind == "resource" and isinstance(block.get("resource"), dict):
             resource = cast(JsonObject, block["resource"])
             if "text" in resource:
                 parts.append(readable_text(resource["text"]))
             else:
                 saved = save_blob(resource.get("blob"), resource.get("mimeType"))
-                parts.append(f"[resource {one_line(resource.get('uri'))} {saved}]")
+                note = f"[resource {one_line(resource.get('uri'))} {saved}]"
+                parts.append(style(note, Role.QUIET))
         else:
-            parts.append(f"[unsupported {one_line(kind)} content]")
+            parts.append(style(f"[unsupported {one_line(kind)} content]", Role.QUIET))
     if not parts and "structuredContent" in result:
         parts.append(dump_json(result["structuredContent"]))
     return "\n\n".join(parts)

@@ -6,7 +6,7 @@ import unittest
 
 from support import TOOLS, Json
 from hax_mcp import render
-from hax_mcp.text import AGENT_LINE_BYTES
+from hax_mcp.text import AGENT_LINE_BYTES, SGR, Style
 
 
 class SchemaTests(unittest.TestCase):
@@ -197,6 +197,14 @@ class ToolTests(unittest.TestCase):
         self.assertGreater(abbreviated_bytes, AGENT_LINE_BYTES)
         self.assertEqual(render.format_tools([tool]), untyped)
 
+    def test_tool_list_keeps_parameter_names_beyond_the_line_budget(self) -> None:
+        names = [f"parameter_with_a_very_long_and_descriptive_name_{i}" for i in range(8)]
+        properties = {name: {"type": "string"} for name in names}
+        tool = {"name": "t", "description": "x" * 120, "inputSchema": {"properties": properties}}
+        line = render.format_tools([tool])
+        self.assertGreater(len(line.encode()), AGENT_LINE_BYTES)
+        self.assertEqual(line, render.signature(tool) + " — " + "x" * 120)
+
     def test_tool_list_measures_lone_surrogates(self) -> None:
         tool = {"name": "t", "inputSchema": {"properties": {"p\ud800": {"type": "string"}}}}
         self.assertEqual(render.format_tools([tool]), "t(p\ud800?: string)")
@@ -209,10 +217,61 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(full, 't(a?: {…}, b?: "😀")')
         self.assertEqual(render.signature(tool, None, len(full.encode()) - 1), "t(a?: {…}, b?: …)")
 
+    def test_terminal_tool_list_fits_signature_and_summary_on_their_own_lines(self) -> None:
+        names = [f"parameter_{i}" for i in range(6)]
+        properties = {name: {"type": "string"} for name in names}
+        schema = {"properties": properties}
+        tools: Json = [
+            {"name": "t", "description": "Does a thing.", "inputSchema": schema},
+            {"name": "u", "inputSchema": schema},
+        ]
+        typed = ", ".join(f"{name}?: string" for name in names)
+        untyped = "parameter_0?, parameter_1?, parameter_2?, parameter_3?, parameter_4?, …"
+        cases = [
+            (200, [f"t({typed})", "  Does a thing.", f"u({typed})"]),
+            (80, [f"t({untyped})", "  Does a thing.", f"u({untyped})"]),
+            (10, ["t(…)", "  Does a…", "u(…)"]),
+        ]
+        for columns, expected in cases:
+            self.assertEqual(render.format_tools(tools, columns=columns).splitlines(), expected)
+
+    def test_signature_keeps_the_tool_name_as_given(self) -> None:
+        self.assertEqual(render.signature({"name": "get  status"}), "get  status()")
+
     def test_signature_truncates_long_parameter_lists(self) -> None:
         properties = {f"p{i}": {"type": "string"} for i in range(10)}
         tool = {"name": "t", "inputSchema": {"type": "object", "properties": properties}}
         self.assertTrue(render.signature(tool, 3).endswith("(p0?, p1?, p2?, …)"))
+
+    def test_colors_only_add_sequences_to_plain_text(self) -> None:
+        tools: Json = [
+            *TOOLS,
+            {
+                "name": "wide",
+                "description": "x" * 100,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {f"p{i}": {"enum": ["v" * 40]} for i in range(8)},
+                },
+                "outputSchema": {"type": "object", "properties": {"a": {"type": "object"}}},
+            },
+        ]
+        result: Json = {
+            "content": [
+                {"type": "text", "text": "done"},
+                {"type": "resource_link", "uri": "file:///a", "name": "a"},
+            ]
+        }
+        color = Style(color=True)
+        renderings = [
+            (render.format_tools(tools), render.format_tools(tools, color)),
+            (render.format_tools(tools, columns=80), render.format_tools(tools, color, 80)),
+            (render.format_result(result), render.format_result(result, color)),
+        ]
+        renderings += [(render.format_tool(t), render.format_tool(t, color)) for t in tools]
+        for plain, colored in renderings:
+            self.assertNotEqual(plain, colored)
+            self.assertEqual(SGR.sub("", colored), plain)
 
     def test_summary_takes_first_sentence_within_limit(self) -> None:
         self.assertEqual(render.summary("First.\nSecond."), "First.")
