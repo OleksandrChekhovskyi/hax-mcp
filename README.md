@@ -79,11 +79,12 @@ hax-mcp call linear list_issues '{"limit": 5}'
 echo '{"limit": 5}' | hax-mcp call linear list_issues -
 ```
 
-`tools` prints one line per tool with its parameters (`?` marks optional ones) and a one-sentence
-summary; `show` prints full descriptions and parameter types. `call` prints the tool's text
-output, with JSON pretty-printed, and saves images and binary resources to temporary files. A
-tool error goes to stderr with exit status 1. `--json` on `tools`, `show`, and `call` writes the
-raw protocol objects for use with `jq`.
+`tools` prints one line per tool with its parameters and their types (`?` marks optional ones) and a
+one-sentence summary; `show` prints full descriptions and more detailed types. In types, `…` marks a
+part left out, such as an object's fields (`{…}`), which `--json` gives in full. `call` prints the
+tool's text output, with JSON pretty-printed, and saves images and binary resources to temporary
+files. A tool error goes to stderr with exit status 1. `--json` on `tools`, `show`, and `call`
+writes the raw protocol objects for use with `jq`.
 
 hax-mcp speaks MCP 2026-07-28 and falls back to 2025-11-25 for servers that do not support it
 yet. A local server that misbehaves when asked for the newer version can be set to

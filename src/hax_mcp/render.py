@@ -8,16 +8,42 @@ import mimetypes
 import os
 import re
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
 from typing import Final, Optional, cast
 
 from . import JsonObject, JsonValue
-from .text import dump_json, one_line, sanitize_text
+from .text import AGENT_LINE_BYTES, dump_json, one_line, sanitize_text
 
 SIGNATURE_PARAMS: Final = 8
 SUMMARY_CHARS: Final = 120
+TYPE_CHARS: Final = 300
 COMPOSITIONS: Final = ("anyOf", "oneOf", "allOf")
 SCHEMA_HINT: Final = "additional constraints: see --json"
+ABBREVIATION_NOTE: Final = "… marks parts left out; --json has the full schema."
+
+
+@dataclass(frozen=True)
+class TypeStyle:
+    objects: int  # levels of nested objects whose fields are written out
+    values: int  # enum values listed before "…"
+    rules: bool  # whether to note constraints beyond the shape
+
+
+DETAILED: Final = TypeStyle(objects=2, values=12, rules=True)
+BRIEF: Final = TypeStyle(objects=0, values=3, rules=False)
+
+
+def literal(value: JsonValue) -> str:
+    """`value` as JSON, escaping what output sanitizing would drop or take for a line break."""
+    text = json.dumps(value, ensure_ascii=False)
+    unsafe = "[\x7f-\x9f\u2028\u2029\ud800-\udfff]"
+    return re.sub(unsafe, lambda match: f"\\u{ord(match.group()):04x}", text)
+
+
+def utf8_bytes(text: str) -> int:
+    # Output sanitizing drops lone surrogates, which strict encoding rejects.
+    return len(text.encode(errors="surrogatepass"))
 
 
 def resolve_ref(ref: str, defs: JsonObject) -> JsonValue:
@@ -49,22 +75,68 @@ def field_choice_rule(schema: JsonObject) -> str:
     return f"{count} of: {', '.join(names)}"
 
 
-def schema_type(schema: JsonValue, defs: JsonObject, depth: int = 0) -> str:
-    """A compact TypeScript-like type for a JSON Schema, inlining objects up to depth 3."""
+def is_object(schema: JsonValue, defs: JsonObject, refs: frozenset[str] = frozenset()) -> bool:
+    """Whether the schema's types admit only objects."""
     if not isinstance(schema, dict):
-        return "never" if schema is False else "any"
+        return False
+    ref = schema.get("$ref")
+    if isinstance(ref, str):
+        return ref not in refs and is_object(resolve_ref(ref, defs), defs, refs | {ref})
+    if schema.get("type") == "object":
+        return True
+    all_of = schema.get("allOf")
+    if isinstance(all_of, list) and any(is_object(part, defs, refs) for part in all_of):
+        return True
+    for key in ("anyOf", "oneOf"):
+        options = schema.get(key)
+        if isinstance(options, list) and options and all(is_object(o, defs, refs) for o in options):
+            return True
+    return False
+
+
+def abbreviation(schema: JsonValue, defs: JsonObject) -> str:
+    return "{…}" if is_object(schema, defs) else "…"
+
+
+def union(groups: Iterable[list[str]]) -> list[str]:
+    return list(dict.fromkeys(member for group in groups for member in group))
+
+
+def schema_type(schema: JsonValue, defs: JsonObject, style: TypeStyle = DETAILED) -> str:
+    """A compact TypeScript-like type for a JSON Schema; `…` marks parts the style leaves out."""
+    return " | ".join(alternatives(schema, defs, style, 0, frozenset()))
+
+
+def fitted_type(schema: JsonValue, defs: JsonObject) -> str:
+    """The most detailed type within TYPE_CHARS, writing out fewer levels of objects as needed."""
+    for objects in range(DETAILED.objects, -1, -1):
+        text = schema_type(schema, defs, replace(DETAILED, objects=objects))
+        if len(text) <= TYPE_CHARS:
+            return text
+    return abbreviation(schema, defs)
+
+
+def alternatives(
+    schema: JsonValue, defs: JsonObject, style: TypeStyle, depth: int, refs: frozenset[str]
+) -> list[str]:
+    """The members of the schema's type as a union. `depth` counts the enclosing objects, and
+    `refs` the definitions being expanded, so that a recursive one stops instead of looping."""
+    if not isinstance(schema, dict):
+        return ["never" if schema is False else "any"]
     ref = schema.get("$ref")
     if isinstance(ref, str):
         target = resolve_ref(ref, defs)
-        if target is None or depth >= 3:
-            return ref.rsplit("/", 1)[-1]
-        return schema_type(target, defs, depth + 1)
+        if target is None:
+            return ["…"]
+        if ref in refs:
+            return [abbreviation(target, defs)]
+        return alternatives(target, defs, style, depth, refs | {ref})
     if "const" in schema:
-        return json.dumps(schema["const"], ensure_ascii=False)
+        return [literal(schema["const"])]
     enum = schema.get("enum")
     if isinstance(enum, list) and enum:
-        values = [json.dumps(value, ensure_ascii=False) for value in enum[:12]]
-        return " | ".join(values + (["…"] if len(enum) > 12 else []))
+        values = [literal(value) for value in enum[: style.values]]
+        return values + (["…"] if len(enum) > style.values else [])
     kind = schema.get("type")
     properties = schema.get("properties")
     compositions = schema.keys() & COMPOSITIONS
@@ -73,32 +145,56 @@ def schema_type(schema: JsonValue, defs: JsonObject, depth: int = 0) -> str:
         if len(compositions) == 1 and not rule and not properties and "allOf" not in compositions:
             options = schema[next(iter(compositions))]
             if isinstance(options, list) and options:
-                types = dict.fromkeys(schema_type(option, defs, depth + 1) for option in options)
+                types = union(alternatives(o, defs, style, depth, refs) for o in options)
                 if "any" not in types:
-                    return " | ".join(types)
+                    return types
         base = {k: v for k, v in schema.items() if k not in compositions}
-        shape = schema_type(base, defs, depth)
+        shape = alternatives(base, defs, style, depth, refs)
+        if shape == ["any"]:
+            return [abbreviation(schema, defs)]
+        if not style.rules:
+            # Plain "object" would claim the compositions add nothing to its fields.
+            return ["{…}" if member == "object" else member for member in shape]
+        text = " | ".join(shape)
         if kind is None and properties:
-            shape = f"if object: {shape}"
+            text = f"if object: {text}"
         if kind != "object":
             rule = ""
-        return f"{shape} ({rule or SCHEMA_HINT})"
+        return [f"{text} ({rule or SCHEMA_HINT})"]
     if isinstance(kind, list):
-        return " | ".join(one_line(k) for k in kind)
+        return union(
+            alternatives({**schema, "type": k}, defs, style, depth, refs)
+            if isinstance(k, str)
+            else [one_line(k)]
+            for k in kind
+        )
     if kind == "array":
-        if schema.get("prefixItems"):
-            return "array"
-        item = schema_type(schema.get("items"), defs, depth + 1)
-        return f"({item})[]" if " | " in item else f"{item}[]"
-    if isinstance(properties, dict) and properties and depth < 3:
+        if "prefixItems" in schema:
+            return ["[…]"]
+        item = alternatives(schema.get("items"), defs, style, depth, refs)
+        text = " | ".join(item)
+        # Only a type with a note ends with ")"; group it so that "[]" does not read as the note's.
+        grouped = len(item) > 1 or text.endswith(")")
+        return [f"({text})[]" if grouped else f"{text}[]"]
+    if isinstance(properties, dict) and properties and kind in (None, "object"):
+        if depth >= style.objects:
+            return ["{…}"]
         required = schema.get("required")
         required = required if isinstance(required, list) else []
         fields = (
-            f"{name}{'' if name in required else '?'}: {schema_type(value, defs, depth + 1)}"
+            f"{name}{'' if name in required else '?'}: "
+            + " | ".join(alternatives(value, defs, style, depth + 1, refs))
             for name, value in properties.items()
         )
-        return "{" + ", ".join(fields) + "}"
-    return kind if isinstance(kind, str) else "any"
+        return ["{" + ", ".join(fields) + "}"]
+    values = schema.get("additionalProperties")
+    patterns = schema.get("patternProperties")
+    if kind == "object" and (patterns or isinstance(values, dict) and values):
+        if patterns or depth >= style.objects:
+            return ["{…}"]
+        value = " | ".join(alternatives(values, defs, style, depth + 1, refs))
+        return [f"{{[key: string]: {value}}}"]
+    return [kind if isinstance(kind, str) else "any"]
 
 
 def schema_defs(schema: JsonObject) -> JsonObject:
@@ -121,13 +217,40 @@ def parameters(tool: JsonObject) -> tuple[JsonObject, list[str], JsonObject]:
     )
 
 
-def signature(tool: JsonObject, limit: Optional[int] = None) -> str:
-    properties, required, _ = parameters(tool)
-    names = [name for name in properties if name in required]
-    names += [f"{name}?" for name in properties if name not in required]
-    if limit is not None and len(names) > limit:
-        names = names[:limit] + ["…"]
-    return f"{tool['name']}({', '.join(names)})"
+def signature(
+    tool: JsonObject, limit: Optional[int] = None, typed_bytes: Optional[int] = None
+) -> str:
+    """The tool's name and parameters, required ones first. With `typed_bytes`, the parameters carry
+    brief types, the longest abbreviated until the signature fits in that many bytes, or none when
+    even abbreviated types do not fit."""
+    properties, required, defs = parameters(tool)
+    names = sorted(properties, key=lambda name: name not in required)
+    shown = names if limit is None else names[:limit]
+    types: dict[str, str] = {}
+
+    def text() -> str:
+        params = []
+        for name in shown:
+            param = name if name in required else f"{name}?"
+            params.append(f"{param}: {types[name]}" if name in types else param)
+        if len(shown) < len(names):
+            params.append("…")
+        return f"{tool['name']}({', '.join(params)})"
+
+    if typed_bytes is not None:
+        types = {name: schema_type(properties[name], defs, BRIEF) for name in shown}
+        shorter = {name: abbreviation(properties[name], defs) for name in shown}
+
+        def savings(name: str) -> int:
+            return utf8_bytes(types[name]) - utf8_bytes(shorter[name])
+
+        while types and utf8_bytes(text()) > typed_bytes:
+            name = max(types, key=savings)
+            if savings(name) <= 0:
+                types = {}
+                break
+            types[name] = shorter[name]
+    return text()
 
 
 def summary(description: object) -> str:
@@ -141,7 +264,10 @@ def format_tools(tools: Sequence[JsonObject]) -> str:
     lines = []
     for tool in tools:
         text = summary(tool.get("description"))
-        lines.append(signature(tool, SIGNATURE_PARAMS) + (f" — {text}" if text else ""))
+        suffix = f" — {text}" if text else ""
+        # Keep each tool on one line where hax splits long ones.
+        typed_bytes = AGENT_LINE_BYTES - len(suffix.encode())
+        lines.append(signature(tool, SIGNATURE_PARAMS, typed_bytes) + suffix)
     return "\n".join(lines) if lines else "(no tools)"
 
 
@@ -153,8 +279,10 @@ def format_tool(tool: JsonObject) -> str:
     properties, required, defs = parameters(tool)
     if properties:
         lines.extend(["", "Parameters:"])
+    types = []
     for name, schema in properties.items():
-        line = f"  {name}{'' if name in required else '?'}: {schema_type(schema, defs, 1)}"
+        types.append(fitted_type(schema, defs))
+        line = f"  {name}{'' if name in required else '?'}: {types[-1]}"
         if isinstance(schema, dict):
             if "default" in schema:
                 line += f" = {json.dumps(schema['default'], ensure_ascii=False)}"
@@ -173,8 +301,10 @@ def format_tool(tool: JsonObject) -> str:
             lines.extend(["", "Destructive."])
     output = tool.get("outputSchema")
     if isinstance(output, dict):
-        output_type = schema_type(output, schema_defs(output), 1)
-        lines.extend(["", f"Structured output (--json .structuredContent): {output_type}"])
+        types.append(fitted_type(output, schema_defs(output)))
+        lines.extend(["", f"Structured output (--json .structuredContent): {types[-1]}"])
+    if any("…" in text for text in types):
+        lines.extend(["", ABBREVIATION_NOTE])
     return "\n".join(lines)
 
 

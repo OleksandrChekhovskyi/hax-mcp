@@ -10,13 +10,17 @@ the servers and tools the task needs.
 
 ```sh
 hax-mcp servers                          # configured servers
-hax-mcp tools <server>                   # one line per tool: name(params) — summary
+hax-mcp tools <server>                   # one line per tool: name(param: type) — summary
 hax-mcp show <server> <tool>...          # descriptions and parameter types
 hax-mcp call <server> <tool> '{"key": "value"}'
 ```
 
 - `tools` lists one tool per line; filter with `grep -i`. A `?` marks an optional parameter.
-- `show` summarizes parameter types. If it says `see --json` or an argument is unclear, run
+- In types, `…` marks a part left out, such as an object's fields (`{…}`) or more allowed values.
+  Run `show` before calling a tool unless its line tells you all you need: the full description
+  can hold usage rules that the summary leaves out.
+- `show` writes out descriptions and types in more detail. If it still shows `…` or says
+  `see --json` for a parameter you need, or an argument is unclear, run
   `hax-mcp show <server> <tool> --json` and check `inputSchema` for the full rules.
 - `call` takes one JSON object. Pass `-` to read it from stdin.
 

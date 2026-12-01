@@ -6,6 +6,7 @@ import unittest
 
 from support import TOOLS, Json
 from hax_mcp import render
+from hax_mcp.text import AGENT_LINE_BYTES
 
 
 class SchemaTests(unittest.TestCase):
@@ -26,19 +27,28 @@ class SchemaTests(unittest.TestCase):
                 "{a: string} | {b: integer}",
             ),
             ({"$ref": "#/$defs/Label"}, "{id?: string}"),
-            ({"$ref": "https://example.com/schema"}, "schema"),
+            ({"$ref": "https://example.com/schema"}, "…"),
             (
                 {"type": "object", "properties": {"n": {"type": "number"}}, "required": ["n"]},
                 "{n: number}",
             ),
             ({"type": ["string", "integer"]}, "string | integer"),
+            ({"type": ["string", "array"], "items": {"type": "string"}}, "string | string[]"),
+            (
+                {"type": ["object", "null"], "properties": {"id": {"type": "string"}}},
+                "{id?: string} | null",
+            ),
+            (
+                {"type": "array", "items": {"type": "array", "items": {"type": "integer"}}},
+                "integer[][]",
+            ),
             ({}, "any"),
             (True, "any"),
             (False, "never"),
-            ({"type": "array", "prefixItems": [{"type": "integer"}], "items": False}, "array"),
+            ({"type": "array", "prefixItems": [{"type": "integer"}], "items": False}, "[…]"),
         ]
         for schema, expected in cases:
-            self.assertEqual(render.schema_type(schema, defs, 1), expected)
+            self.assertEqual(render.schema_type(schema, defs), expected)
 
     def test_typeless_choice_shows_fields_only_for_object_values(self) -> None:
         ref = {
@@ -46,7 +56,7 @@ class SchemaTests(unittest.TestCase):
             "anyOf": [{"required": ["name"]}, {"required": ["id"]}],
         }
         self.assertEqual(
-            render.schema_type(ref, {}, 1),
+            render.schema_type(ref, {}),
             "if object: {name?: string, id?: integer} (additional constraints: see --json)",
         )
 
@@ -62,25 +72,142 @@ class SchemaTests(unittest.TestCase):
             "oneOf": [{"required": ["name"]}, {"required": ["id"]}],
         }
         self.assertEqual(
-            render.schema_type(ref, {}, 1),
+            render.schema_type(ref, {}),
             "{name?: string, id?: integer, scope?: string} (additional constraints: see --json)",
         )
         root = render.format_tool({"name": "lookup", "inputSchema": ref})
         self.assertIn("additional constraints: see --json", root)
         self.assertNotIn("exactly one", root)
 
+    def test_literals_escape_what_output_would_drop_or_split(self) -> None:
+        self.assertEqual(
+            render.schema_type({"enum": ["a\u2028b", "\x85", "\ud800"]}, {}),
+            '"a\\u2028b" | "\\u0085" | "\\ud800"',
+        )
+
+    def test_maps_show_their_value_type(self) -> None:
+        values = {"anyOf": [{"type": "string"}, {"type": "null"}]}
+        schema = {"type": "object", "additionalProperties": values}
+        self.assertEqual(render.schema_type(schema, {}), "{[key: string]: string | null}")
+        self.assertEqual(render.schema_type(schema, {}, render.BRIEF), "{…}")
+        free = {"type": "object", "additionalProperties": {}}
+        self.assertEqual(render.schema_type(free, {}), "object")
+        patterned = {**schema, "patternProperties": {"^flag_": {"type": "boolean"}}}
+        self.assertEqual(render.schema_type(patterned, {}), "{…}")
+
     def test_deep_objects_collapse(self) -> None:
         deep = {"type": "object", "properties": {"a": {"type": "object", "properties": {}}}}
         nested = {"type": "object", "properties": {"x": deep}}
-        self.assertEqual(render.schema_type(nested, {}, 1), "{x?: {a?: object}}")
+        self.assertEqual(render.schema_type(nested, {}), "{x?: {a?: object}}")
+        deeper = {"type": "object", "properties": {"y": nested}}
+        self.assertEqual(render.schema_type(deeper, {}), "{y?: {x?: {…}}}")
+
+    def test_arrays_and_unions_do_not_count_as_nesting(self) -> None:
+        tag = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
+        tags = {"type": "array", "items": {"oneOf": [{"type": "string"}, tag]}}
+        schema = {"type": "object", "properties": {"tags": tags}}
+        self.assertEqual(render.schema_type(schema, {}), "{tags?: (string | {name: string})[]}")
+
+    def test_recursive_definitions_stop(self) -> None:
+        defs: Json = {
+            "Node": {
+                "type": "object",
+                "properties": {"children": {"type": "array", "items": {"$ref": "#/$defs/Node"}}},
+            },
+            "Expr": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/Expr"}]},
+        }
+        self.assertEqual(render.schema_type({"$ref": "#/$defs/Node"}, defs), "{children?: {…}[]}")
+        self.assertEqual(render.schema_type({"$ref": "#/$defs/Expr"}, defs), "string | …")
+
+    def test_unrendered_compositions_are_abbreviated_by_kind(self) -> None:
+        part = {"type": "object", "properties": {"a": {"type": "string"}}}
+        cases: list[tuple[Json, str]] = [
+            ({"allOf": [part, {"anyOf": [{"required": ["a"]}, {"minProperties": 2}]}]}, "{…}"),
+            ({"type": "array", "items": {"allOf": [part, {"required": ["a"]}]}}, "{…}[]"),
+            ({"allOf": [{"minLength": 1}, {"maxLength": 9}]}, "…"),
+        ]
+        for schema, expected in cases:
+            self.assertEqual(render.schema_type(schema, {}), expected)
+
+    def test_noted_array_items_are_grouped(self) -> None:
+        item = {
+            "type": "object",
+            "properties": {"a": {"type": "string"}, "b": {"type": "string"}},
+            "oneOf": [{"required": ["a"]}, {"required": ["b"]}],
+        }
+        self.assertEqual(
+            render.schema_type({"type": "array", "items": item}, {}),
+            "({a?: string, b?: string} (exactly one of: a, b))[]",
+        )
+
+    def test_brief_types_leave_out_fields_values_and_rules(self) -> None:
+        item = {
+            "type": "object",
+            "properties": {"a": {"type": "string"}, "b": {"type": "string"}},
+            "oneOf": [{"required": ["a"]}, {"required": ["b"]}],
+        }
+        cases: list[tuple[Json, str]] = [
+            ({"enum": ["a", "b", "c"]}, '"a" | "b" | "c"'),
+            ({"enum": ["a", "b", "c", "d"]}, '"a" | "b" | "c" | …'),
+            ({"type": "array", "items": item}, "{…}[]"),
+            ({"type": "string", "anyOf": [{"pattern": "^a"}, {"pattern": "^b"}]}, "string"),
+            ({"type": "object"}, "object"),
+            ({"type": "object", "allOf": [{"$ref": "#/$defs/Base"}]}, "{…}"),
+        ]
+        for schema, expected in cases:
+            self.assertEqual(render.schema_type(schema, {}, render.BRIEF), expected)
+
+    def test_long_types_lose_detail_to_fit(self) -> None:
+        fields = {f"field_with_a_long_name_{i}": {"type": "string"} for i in range(10)}
+        inner = {"type": "object", "properties": fields}
+        wide = {"type": "object", "properties": {"a": inner, "b": inner}}
+        self.assertEqual(render.fitted_type(wide, {}), "{a?: {…}, b?: {…}}")
+        values: Json = {"enum": [f"a_rather_long_allowed_value_{i}" for i in range(12)]}
+        self.assertEqual(render.fitted_type(values, {}), "…")
 
 
 class ToolTests(unittest.TestCase):
     def test_tool_list_puts_required_parameters_first(self) -> None:
         self.assertEqual(
             render.format_tools(TOOLS[:2]),
-            "echo(text, count?) — Echo the arguments back.\nfail()",
+            "echo(text: string, count?: integer) — Echo the arguments back.\nfail()",
         )
+
+    def test_tool_list_abbreviates_structured_parameters(self) -> None:
+        ref = {"type": "object", "properties": {"id": {"type": "string"}}}
+        tool = {"name": "get", "inputSchema": {"properties": {"ref": ref}, "required": ["ref"]}}
+        self.assertEqual(render.format_tools([tool]), "get(ref: {…})")
+
+    def test_tool_list_abbreviates_the_longest_types_to_fit_a_line(self) -> None:
+        values = {"enum": [f"a_long_allowed_value_{i}" for i in range(3)]}
+        properties = {f"p{i}": values for i in range(8)} | {"q": {"type": "integer"}}
+        tool = {"name": "t", "inputSchema": {"properties": properties, "required": ["q"]}}
+        line = render.format_tools([tool])
+        self.assertLessEqual(len(line.encode()), AGENT_LINE_BYTES)
+        self.assertTrue(line.startswith("t(q: integer, p0?: …, "))
+        self.assertIn('"a_long_allowed_value_0"', line)
+
+    def test_tool_list_leaves_out_types_that_cannot_fit(self) -> None:
+        names = [f"parameter_with_a_rather_lengthy_name_{i}" for i in range(8)]
+        properties = {name: {"type": "string"} for name in names}
+        tool = {"name": "t", "description": "x" * 120, "inputSchema": {"properties": properties}}
+        untyped = render.signature(tool) + " — " + "x" * 120
+        abbreviated_bytes = len(untyped.encode()) + len(names) * len(": …".encode())
+        self.assertLessEqual(len(untyped.encode()), AGENT_LINE_BYTES)
+        self.assertGreater(abbreviated_bytes, AGENT_LINE_BYTES)
+        self.assertEqual(render.format_tools([tool]), untyped)
+
+    def test_tool_list_measures_lone_surrogates(self) -> None:
+        tool = {"name": "t", "inputSchema": {"properties": {"p\ud800": {"type": "string"}}}}
+        self.assertEqual(render.format_tools([tool]), "t(p\ud800?: string)")
+
+    def test_tool_list_abbreviates_the_type_that_saves_most_bytes(self) -> None:
+        ref = {"type": "object", "properties": {"id": {"type": "string"}}}
+        properties = {"a": ref, "b": {"const": "😀"}}
+        tool = {"name": "t", "inputSchema": {"properties": properties}}
+        full = render.signature(tool, None, 1000)
+        self.assertEqual(full, 't(a?: {…}, b?: "😀")')
+        self.assertEqual(render.signature(tool, None, len(full.encode()) - 1), "t(a?: {…}, b?: …)")
 
     def test_signature_truncates_long_parameter_lists(self) -> None:
         properties = {f"p{i}": {"type": "string"} for i in range(10)}
@@ -120,7 +247,9 @@ class ToolTests(unittest.TestCase):
                     key: [{"required": ["name"]}, {"required": ["id"]}],
                 }
                 tool = {"name": "lookup", "inputSchema": schema}
-                self.assertEqual(render.format_tools([tool]), "lookup(name?, id?)")
+                self.assertEqual(
+                    render.format_tools([tool]), "lookup(name?: string, id?: integer)"
+                )
                 self.assertIn(f"  Requires {rule} of: name, id", render.format_tool(tool).splitlines())
 
     def test_repeated_one_of_branches_do_not_suggest_a_field_choice(self) -> None:
@@ -132,6 +261,14 @@ class ToolTests(unittest.TestCase):
         self.assertNotIn("exactly one", render.schema_type(schema, {}))
         tool = {"name": "lookup", "inputSchema": schema}
         self.assertNotIn("exactly one", render.format_tool(tool))
+
+    def test_tool_details_note_abbreviations(self) -> None:
+        inner = {"type": "object", "properties": {"z": {"type": "string"}}}
+        middle = {"type": "object", "properties": {"x": inner}}
+        deep = {"type": "object", "properties": {"y": middle}}
+        tool = {"name": "t", "inputSchema": {"type": "object", "properties": {"deep": deep}}}
+        self.assertEqual(render.format_tool(tool).splitlines()[-1], render.ABBREVIATION_NOTE)
+        self.assertNotIn(render.ABBREVIATION_NOTE, render.format_tool(TOOLS[0]))
 
     def test_tool_details_include_defaults_and_hints(self) -> None:
         self.assertEqual(
