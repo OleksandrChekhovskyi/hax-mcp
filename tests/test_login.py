@@ -10,6 +10,7 @@ import urllib.request
 from unittest import mock
 
 from support import FakeServer, FakeTty, McpTestCase
+
 from hax_mcp import McpError, login
 
 

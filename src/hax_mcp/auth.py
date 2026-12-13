@@ -7,8 +7,8 @@ import json
 import os
 import time
 import urllib.parse
-from collections.abc import Iterator
-from typing import Final, Optional, cast
+from collections.abc import Generator
+from typing import Final, cast
 
 from . import JsonObject, LoginRequired, McpError
 from .config import Server, state_dir, write_json
@@ -39,7 +39,7 @@ def read_credentials() -> dict[str, JsonObject]:
 
 
 @contextlib.contextmanager
-def locked_credentials() -> Iterator[dict[str, JsonObject]]:
+def locked_credentials() -> Generator[dict[str, JsonObject], None, None]:
     """Yield the stored credentials for one read-modify-write transaction.
 
     Concurrent hax-mcp processes serialize here, so a rotating refresh token is redeemed once.
@@ -56,7 +56,7 @@ def locked_credentials() -> Iterator[dict[str, JsonObject]]:
             write_json(credentials_path(), cast(JsonObject, credentials))
 
 
-def load_login(server: Server) -> Optional[JsonObject]:
+def load_login(server: Server) -> JsonObject | None:
     if server.has_authorization():
         return None
     entry = read_credentials().get(server.name)

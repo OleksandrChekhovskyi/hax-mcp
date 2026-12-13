@@ -14,7 +14,7 @@ import time
 import urllib.parse
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Final, Optional, cast
+from typing import Final
 
 from . import JsonObject, JsonValue, McpError
 from .auth import apply_tokens, locked_credentials, oauth_error_text, token_request
@@ -41,7 +41,7 @@ class Authorization:
     issuer: str
     metadata: JsonObject
     resource: str
-    scope: Optional[str]
+    scope: str | None
 
 
 def origin(url: str) -> str:
@@ -61,7 +61,7 @@ def well_known_urls(base: str, kind: str) -> list[str]:
     return urls
 
 
-def first_json(urls: Sequence[str]) -> Optional[JsonObject]:
+def first_json(urls: Sequence[str]) -> JsonObject | None:
     for url in urls:
         data = fetch_json(url)
         if data is not None:
@@ -103,16 +103,18 @@ def discover_authorization(server: Server) -> Authorization:
     )
     if metadata is None:
         raise McpError(f"{server.name}: no authorization server metadata at {issuer}")
-    if str(metadata.get("issuer", "")).rstrip("/") != issuer.rstrip("/"):
+    metadata_issuer = metadata.get("issuer")
+    if not isinstance(metadata_issuer, str) or metadata_issuer.rstrip("/") != issuer.rstrip("/"):
         raise McpError(f"{server.name}: authorization server metadata has a mismatched issuer")
     for endpoint in ("authorization_endpoint", "token_endpoint"):
-        if not isinstance(metadata.get(endpoint), str):
+        url = metadata.get(endpoint)
+        if not isinstance(url, str):
             raise McpError(f"{server.name}: authorization server metadata lacks {endpoint}")
-        require_secure(cast(str, metadata[endpoint]))
+        require_secure(url)
     methods = metadata.get("code_challenge_methods_supported")
     if not isinstance(methods, list) or "S256" not in methods:
         raise McpError(f"{server.name}: authorization server does not support PKCE")
-    return Authorization(cast(str, metadata["issuer"]), metadata, resource, scope or None)
+    return Authorization(metadata_issuer, metadata, resource, scope or None)
 
 
 def uses_metadata_document(auth: Authorization) -> bool:
@@ -157,9 +159,9 @@ def register_client(auth: Authorization, redirect_uri: str) -> JsonObject:
     headers = {"Accept": "application/json", "Content-Type": "application/json"}
     reply = http_request(require_secure(endpoint), json.dumps(request).encode(), headers, "POST")
     data = parse_json_object(reply.body)
-    if reply.status not in (200, 201) or not isinstance(data.get("client_id"), str):
+    client_id = data.get("client_id")
+    if reply.status not in (200, 201) or not isinstance(client_id, str):
         raise McpError(f"client registration failed: {oauth_error_text(data, reply.status)}")
-    client_id = cast(str, data["client_id"])
     client = client_entry(auth, client_id, data.get("token_endpoint_auth_method", method))
     if isinstance(data.get("client_secret"), str):
         client["client_secret"] = data["client_secret"]
@@ -193,7 +195,7 @@ def query_params(url: str) -> dict[str, str]:
     return dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url.strip()).query))
 
 
-def serve_redirect(listener: socket.socket, state: str) -> Optional[dict[str, str]]:
+def serve_redirect(listener: socket.socket, state: str) -> dict[str, str] | None:
     """Answer one connection; return its query when it is this login's redirect."""
     connection, _ = listener.accept()
     with connection:

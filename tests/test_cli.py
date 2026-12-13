@@ -5,11 +5,13 @@ import json
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
 from support import ROOT, TOOLS, FakeServer, McpTestCase
+
 from hax_mcp import VERSION
 
 
@@ -129,7 +131,7 @@ class LauncherTests(unittest.TestCase):
             link = pathlib.Path(directory) / "hax-mcp"
             link.symlink_to(ROOT / "hax-mcp")
             result = subprocess.run(
-                [str(link), "--version"],
+                [sys.executable, str(link), "--version"],
                 check=False,
                 text=True,
                 capture_output=True,
@@ -141,7 +143,7 @@ class LauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             pathlib.Path(directory, "json.py").write_text("raise SystemExit('shadowed')\n")
             result = subprocess.run(
-                [str(ROOT / "hax-mcp"), "--version"],
+                [sys.executable, str(ROOT / "hax-mcp"), "--version"],
                 check=False,
                 text=True,
                 capture_output=True,

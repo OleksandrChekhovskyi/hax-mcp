@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 import contextlib
 from collections.abc import Sequence
-from typing import Final, Optional, Protocol
+from typing import Final, Protocol
 
 from . import PROTOCOL_VERSION, VERSION, JsonObject, JsonValue, LoginRequired, McpError
 from .auth import load_login, login_required, refresh_login, token_expiring
@@ -147,7 +147,7 @@ class Connection(Protocol):
     def name(self) -> str: ...
 
     def request(
-        self, method: str, params: JsonObject, headers: Optional[dict[str, str]] = None
+        self, method: str, params: JsonObject, headers: dict[str, str] | None = None
     ) -> JsonObject: ...
 
 
@@ -164,8 +164,8 @@ class Session:
         self.login = load_login(server)
         self.refreshed = False
         self.modern = False
-        self.legacy_version: Optional[str] = None
-        self.session_id: Optional[str] = None
+        self.legacy_version: str | None = None
+        self.session_id: str | None = None
         self.last_id = 0
 
     @property
@@ -237,7 +237,7 @@ class Session:
             raise McpError(f"{self.server.name}: initialization failed (HTTP {status})")
 
     def request(
-        self, method: str, params: JsonObject, headers: Optional[dict[str, str]] = None
+        self, method: str, params: JsonObject, headers: dict[str, str] | None = None
     ) -> JsonObject:
         if self.legacy_version is None:
             message, modern_headers = modern_request(self.take_id(), method, params)

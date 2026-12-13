@@ -8,7 +8,7 @@ import shutil
 import stat
 import tempfile
 from dataclasses import dataclass
-from typing import Final, Optional, Union, cast
+from typing import Final, cast
 
 from . import PROTOCOL_VERSION, JsonObject, JsonValue, McpError
 from .transport import require_secure
@@ -153,19 +153,19 @@ def expand_env(value: str, server: str) -> str:
     return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", replace, value)
 
 
-def string_list(value: JsonValue) -> Optional[list[str]]:
+def string_list(value: JsonValue) -> list[str] | None:
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
         return None
     return cast(list[str], value)
 
 
-def string_map(value: JsonValue) -> Optional[dict[str, str]]:
+def string_map(value: JsonValue) -> dict[str, str] | None:
     if not isinstance(value, dict) or not all(isinstance(item, str) for item in value.values()):
         return None
     return cast(dict[str, str], value)
 
 
-def resolve_command(command: str, directory: str, search_path: Optional[str], server: str) -> str:
+def resolve_command(command: str, directory: str, search_path: str | None, server: str) -> str:
     """An absolute path to the command: a relative path names a file in the server's `directory`,
     and a bare name is found through `search_path` the way the caller's shell would find it."""
     if os.sep in command:
@@ -216,7 +216,7 @@ def get_local_server(name: str, entry: JsonObject) -> LocalServer:
     )
 
 
-def get_server(name: str) -> Union[Server, LocalServer]:
+def get_server(name: str) -> Server | LocalServer:
     entry = load_config().get(name)
     if entry is None:
         raise McpError(f"unknown server {name!r}; see hax-mcp servers")
@@ -249,16 +249,16 @@ def add_server(name: str, url: str, headers: dict[str, str]) -> None:
     require_secure(expand_env(url, name))
     entry: JsonObject = {"url": url}
     if headers:
-        entry["headers"] = cast(JsonObject, headers)
+        entry["headers"] = dict(headers)
     add_entry(name, entry)
 
 
 def add_local_server(name: str, command: list[str], env: dict[str, str]) -> None:
     entry: JsonObject = {"command": command[0]}
     if command[1:]:
-        entry["args"] = cast(list[JsonValue], command[1:])
+        entry["args"] = list(command[1:])
     if env:
-        entry["env"] = cast(JsonObject, env)
+        entry["env"] = dict(env)
     add_entry(name, entry)
 
 

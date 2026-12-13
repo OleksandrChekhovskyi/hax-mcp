@@ -10,8 +10,8 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Sequence
-from typing import Final, Optional, cast
+from collections.abc import Generator, Sequence
+from typing import Final, cast
 
 from . import JsonObject, JsonValue, McpError
 from .broker import build_id, lock_path, log_path, read_message, socket_path, write_message
@@ -48,7 +48,7 @@ class BrokerLink:
                 stream.close()
 
 
-def try_connect() -> Optional[tuple[BrokerLink, str]]:
+def try_connect() -> tuple[BrokerLink, str] | None:
     """A link to the running broker and its build, or None when none answers."""
     path = socket_path()
     connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -71,7 +71,7 @@ def try_connect() -> Optional[tuple[BrokerLink, str]]:
 
 
 @contextlib.contextmanager
-def start_lock() -> Iterator[None]:
+def start_lock() -> Generator[None, None, None]:
     with open(lock_path(), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
@@ -101,7 +101,7 @@ def start_broker() -> None:
         raise McpError(f"the broker failed to start{detail} (log: {log_path()})")
 
 
-def connect_broker() -> Optional[BrokerLink]:
+def connect_broker() -> BrokerLink | None:
     """A link to the running broker, without starting one."""
     found = try_connect()
     return found[0] if found else None
@@ -135,7 +135,7 @@ class LocalSession:
 
     def __init__(self, server: LocalServer) -> None:
         self.server = server
-        self.link: Optional[BrokerLink] = None
+        self.link: BrokerLink | None = None
 
     @property
     def name(self) -> str:
@@ -150,14 +150,14 @@ class LocalSession:
             self.link.close()
 
     def request(
-        self, method: str, params: JsonObject, headers: Optional[dict[str, str]] = None
+        self, method: str, params: JsonObject, headers: dict[str, str] | None = None
     ) -> JsonObject:
         assert self.link is not None
         reply = self.link.call(
             {
                 "op": "request",
                 "server": cast(JsonObject, dataclasses.asdict(self.server)),
-                "environ": cast(JsonObject, dict(os.environ)),
+                "environ": dict(os.environ),
                 "method": method,
                 "params": params,
             }
@@ -181,7 +181,7 @@ def running() -> list[JsonObject]:
         link.close()
 
 
-def stop(name: Optional[str] = None, directory: Optional[str] = None) -> list[JsonObject]:
+def stop(name: str | None = None, directory: str | None = None) -> list[JsonObject]:
     """Stop running instances of `name`, or of every server; with `directory`, only the instance
     working in it or in the project containing it. Stopping everything also ends the broker."""
     link = connect_broker()

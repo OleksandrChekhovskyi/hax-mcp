@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
-from typing import Final, Optional
+from typing import Final
 
 from . import PROTOCOL_VERSION, JsonObject, JsonValue, McpError
 from .config import LocalServer
@@ -62,14 +62,14 @@ class ServerProcess:
             reason = error.strerror or str(error)
             raise McpError(f"{server.name}: cannot run {server.command}: {reason}") from error
         self.modern = False
-        self.version: Optional[str] = None
+        self.version: str | None = None
         self.started = time.time()
         self.last_used = self.started
-        self.exited: Optional[str] = None
+        self.exited: str | None = None
         self.finishing = False
         self.lock = threading.Lock()
         self.write_lock = threading.Lock()
-        self.pending: dict[int, queue.Queue[Optional[JsonObject]]] = {}
+        self.pending: dict[int, queue.Queue[JsonObject | None]] = {}
         self.last_id = 0
         self.stderr_tail = bytearray()
         self.stderr_reader = threading.Thread(target=self.read_stderr, daemon=True)
@@ -87,7 +87,7 @@ class ServerProcess:
             self.last_id += 1
             return self.last_id
 
-    def start(self, discover: bool, cancelled: Optional[Callable[[], bool]] = None) -> None:
+    def start(self, discover: bool, cancelled: Callable[[], bool] | None = None) -> None:
         """Negotiate the protocol version: 2026-07-28 when the server answers server/discover
         with it, otherwise the initialize handshake. Legacy servers answer the unfamiliar method
         with differing errors, so any error counts as a refusal."""
@@ -112,7 +112,12 @@ class ServerProcess:
             "capabilities": {},
             "clientInfo": CLIENT_INFO,
         }
-        message = {"jsonrpc": "2.0", "id": self.take_id(), "method": "initialize", "params": params}
+        message: JsonObject = {
+            "jsonrpc": "2.0",
+            "id": self.take_id(),
+            "method": "initialize",
+            "params": params,
+        }
         result = message_result(self.exchange(message, deadline, cancelled), self.name)
         version = result.get("protocolVersion")
         self.version = version if isinstance(version, str) else LEGACY_VERSION
@@ -122,7 +127,7 @@ class ServerProcess:
         self,
         method: str,
         params: JsonObject,
-        cancelled: Optional[Callable[[], bool]] = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> JsonObject:
         """Send a request in the negotiated form and return the raw response message."""
         request_id = self.take_id()
@@ -137,21 +142,21 @@ class ServerProcess:
             self.last_used = time.time()
 
     def request(
-        self, method: str, params: JsonObject, headers: Optional[dict[str, str]] = None
+        self, method: str, params: JsonObject, headers: dict[str, str] | None = None
     ) -> JsonObject:
         return message_result(self.send(method, params), self.name)
 
     def exchange(
         self,
         message: JsonObject,
-        deadline: Optional[float] = None,
-        cancelled: Optional[Callable[[], bool]] = None,
+        deadline: float | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> JsonObject:
         request_id = message["id"]
         assert isinstance(request_id, int)
         if cancelled is not None and cancelled():
             raise Cancelled
-        slot: queue.Queue[Optional[JsonObject]] = queue.Queue(1)
+        slot: queue.Queue[JsonObject | None] = queue.Queue(1)
         with self.lock:
             if self.exited is not None:
                 raise ServerExited(self.exit_text())
@@ -263,7 +268,7 @@ class ServerProcess:
         self.stdout_reader.join(STOP_GRACE_S)
         self.finish(None)
 
-    def finish(self, problem: Optional[str]) -> None:
+    def finish(self, problem: str | None) -> None:
         """Fail pending requests once the server exits or its output ends, then stop whatever is
         left of its process group."""
         with self.lock:
@@ -344,7 +349,7 @@ def signal_name(number: int) -> str:
 def launch(
     server: LocalServer,
     environ: dict[str, str],
-    cancelled: Optional[Callable[[], bool]] = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> ServerProcess:
     """Start a server and negotiate its protocol version, starting it again with the initialize
     handshake alone if it exits on the server/discover probe. Raises Cancelled, with the server

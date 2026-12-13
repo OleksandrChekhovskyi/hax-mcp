@@ -16,6 +16,7 @@ import sys
 import time
 from typing import Any
 
+# Messages from the client under test, read by indexing; a malformed one should fail loudly.
 Json = Any
 MODE = sys.argv[1]
 count = 0

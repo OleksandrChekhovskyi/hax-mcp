@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Iterable, Iterator
 from email.message import Message
-from typing import IO, Final, NamedTuple, Optional, Protocol, Union
+from typing import IO, Final, NamedTuple, Protocol
 
 from . import VERSION, JsonObject, JsonValue, McpError
 from .text import one_line
@@ -43,7 +43,7 @@ class Reply(NamedTuple):
 class RpcReply(NamedTuple):
     status: int
     headers: Message
-    message: Optional[JsonObject]
+    message: JsonObject | None
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -62,7 +62,7 @@ class SecureRedirect(urllib.request.HTTPRedirectHandler):
         msg: str,
         headers: http.client.HTTPMessage,
         newurl: str,
-    ) -> Optional[urllib.request.Request]:
+    ) -> urllib.request.Request | None:
         if not is_secure(newurl):
             return None
         return super().redirect_request(req, fp, code, msg, headers, newurl)
@@ -74,8 +74,8 @@ GET_OPENER: Final = urllib.request.build_opener(SecureRedirect)
 
 
 def open_url(
-    url: str, data: Optional[bytes], headers: dict[str, str], method: str
-) -> Union[http.client.HTTPResponse, urllib.error.HTTPError]:
+    url: str, data: bytes | None, headers: dict[str, str], method: str
+) -> http.client.HTTPResponse | urllib.error.HTTPError:
     request = urllib.request.Request(
         url, data=data, headers={"User-Agent": USER_AGENT, **headers}, method=method
     )
@@ -90,7 +90,7 @@ def open_url(
         raise McpError(f"cannot reach {host}: {one_line(str(reason))}") from error
 
 
-def read_limited(response: Union[http.client.HTTPResponse, urllib.error.HTTPError]) -> bytes:
+def read_limited(response: http.client.HTTPResponse | urllib.error.HTTPError) -> bytes:
     try:
         body = response.read(MAX_RESPONSE_BYTES + 1)
     except TRANSPORT_ERRORS as error:
@@ -102,12 +102,12 @@ def read_limited(response: Union[http.client.HTTPResponse, urllib.error.HTTPErro
 
 def http_request(
     url: str,
-    data: Optional[bytes] = None,
-    headers: Optional[dict[str, str]] = None,
+    data: bytes | None = None,
+    headers: dict[str, str] | None = None,
     method: str = "GET",
 ) -> Reply:
     with open_url(url, data, headers or {}, method) as response:
-        return Reply(response.getcode() or 0, response.headers, read_limited(response))
+        return Reply(response.status or 0, response.headers, read_limited(response))
 
 
 def parse_json_object(body: bytes) -> JsonObject:
@@ -118,7 +118,7 @@ def parse_json_object(body: bytes) -> JsonObject:
     return data if isinstance(data, dict) else {}
 
 
-def fetch_json(url: str) -> Optional[JsonObject]:
+def fetch_json(url: str) -> JsonObject | None:
     reply = http_request(require_secure(url), headers={"Accept": "application/json"})
     if reply.status != 200:
         return None
@@ -168,7 +168,7 @@ def post_rpc(url: str, message: JsonObject, headers: dict[str, str]) -> RpcReply
     }
     body = json.dumps(message).encode()
     with open_url(url, body, request_headers, "POST") as response:
-        status = response.getcode() or 0
+        status = response.status or 0
         reply: JsonValue = None
         if "text/event-stream" in response.headers.get("Content-Type", ""):
             # The stream may carry progress notifications first, and legacy servers may hold it

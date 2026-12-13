@@ -6,7 +6,6 @@ import os
 import shlex
 import sys
 from collections.abc import Sequence
-from typing import Optional, Union
 
 from . import VERSION, JsonObject, LoginRequired, McpError
 from .auth import logout, read_credentials
@@ -54,11 +53,11 @@ def parse_env(value: str) -> tuple[str, str]:
     return name, content
 
 
-def open_session(server: Union[Server, LocalServer]) -> Union[Session, LocalSession]:
+def open_session(server: Server | LocalServer) -> Session | LocalSession:
     return LocalSession(server) if isinstance(server, LocalServer) else Session(server)
 
 
-def count_tools(server: Union[Server, LocalServer]) -> int:
+def count_tools(server: Server | LocalServer) -> int:
     """List the server's tools once, without leaving a local server running in the background."""
     if isinstance(server, LocalServer):
         process = launch(server, dict(os.environ))
@@ -109,7 +108,7 @@ def format_servers(style: Style = PLAIN) -> str:
     return "\n".join(lines)
 
 
-def read_arguments(value: Optional[str]) -> JsonObject:
+def read_arguments(value: str | None) -> JsonObject:
     text = sys.stdin.read() if value == "-" else value or "{}"
     try:
         arguments = json.loads(text)
@@ -196,7 +195,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     style = terminal_style(sys.stdout)
     if args.command == "servers":
@@ -284,8 +283,8 @@ def run() -> None:
         raise SystemExit(main())
     except McpError as error:
         write_diagnostic(str(error), Role.ERROR)
-        raise SystemExit(1)
+        raise SystemExit(1) from None
     except KeyboardInterrupt:
-        raise SystemExit(130)
+        raise SystemExit(130) from None
     except BrokenPipeError:
-        raise SystemExit(0)
+        raise SystemExit(0) from None

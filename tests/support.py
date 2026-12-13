@@ -15,7 +15,7 @@ import time
 import unittest
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Final, Optional
+from typing import Any, Final
 from unittest import mock
 
 ROOT: Final = pathlib.Path(__file__).resolve().parents[1]
@@ -23,6 +23,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from hax_mcp import McpError, auth, cli, config, local, login  # noqa: E402
 
+# Replies the tests index into: their assertions check the shape, so narrowing would only add
+# noise. Fixtures passed into hax_mcp take its JsonObject instead, so ty checks those calls.
 Json = Any
 FAKE_STDIO_SERVER: Final = str(ROOT / "tests" / "fake_stdio_server.py")
 
@@ -63,18 +65,18 @@ class FakeServer:
     def __init__(
         self,
         legacy: bool = False,
-        token: Optional[str] = None,
+        token: str | None = None,
         sse: bool = False,
         cimd: bool = False,
-    ):
+    ) -> None:
         self.legacy = legacy
         self.legacy_rejection = rpc_error("server-error", -32600, "Unsupported protocol version")
         self.token = token
         self.sse = sse
         self.client_id = login.CLIENT_ID_URL if cimd else "client-1"
         self.auth_methods = ["none"]
-        self.issuer_param: Optional[str] = None
-        self.page_size: Optional[int] = None
+        self.issuer_param: str | None = None
+        self.page_size: int | None = None
         self.issued = 1
         self.refresh_token = "refresh-1"
         self.log: list[tuple[str, dict[str, str], Json]] = []
@@ -182,10 +184,10 @@ def rpc_error(request_id: Json, code: int, message: str) -> Json:
 
 def make_handler(fake: FakeServer) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format: str, *args: Any) -> None:
+        def log_message(self, format: str, *args: object) -> None:
             pass
 
-        def reply(self, status: int, data: Json, headers: Optional[dict[str, str]] = None) -> None:
+        def reply(self, status: int, data: Json, headers: dict[str, str] | None = None) -> None:
             body = json.dumps(data).encode()
             self.send_response(status)
             for name, value in (headers or {}).items():
@@ -337,8 +339,14 @@ class McpTestCase(unittest.TestCase):
         self.addCleanup(patch.stop)
         os.environ.pop("AI_AGENT", None)
 
-    def serve(self, **options: Any) -> FakeServer:
-        fake = FakeServer(**options)
+    def serve(
+        self,
+        legacy: bool = False,
+        token: str | None = None,
+        sse: bool = False,
+        cimd: bool = False,
+    ) -> FakeServer:
+        fake = FakeServer(legacy, token, sse, cimd)
         self.addCleanup(fake.close)
         self.configure({"remote": {"url": f"{fake.base}/mcp"}})
         return fake
@@ -388,7 +396,7 @@ class McpTestCase(unittest.TestCase):
             credentials["remote"] = entry
 
     def run_cli(
-        self, *args: str, stdin: Optional[Any] = None, terminal: bool = False
+        self, *args: str, stdin: io.StringIO | None = None, terminal: bool = False
     ) -> tuple[int, str, str]:
         stdout = TerminalOutput() if terminal else io.StringIO()
         stderr = io.StringIO()

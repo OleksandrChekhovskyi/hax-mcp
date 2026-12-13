@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 from support import Json, McpTestCase
+
 from hax_mcp import McpError, config
 
 

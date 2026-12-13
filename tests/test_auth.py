@@ -8,6 +8,7 @@ from email.message import Message
 from unittest import mock
 
 from support import Json, McpTestCase
+
 from hax_mcp import LoginRequired, McpError, auth, protocol, transport
 
 

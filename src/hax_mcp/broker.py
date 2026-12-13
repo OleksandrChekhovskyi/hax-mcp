@@ -19,7 +19,7 @@ import time
 import traceback
 from collections.abc import Callable
 from types import FrameType
-from typing import IO, Final, Optional, cast
+from typing import IO, Final, cast
 
 from . import JsonObject, JsonValue, McpError
 from .config import LocalServer, runtime_dir, state_dir
@@ -55,7 +55,7 @@ def build_id() -> str:
     return digest.hexdigest()[:16]
 
 
-def read_message(reader: IO[bytes]) -> Optional[JsonObject]:
+def read_message(reader: IO[bytes]) -> JsonObject | None:
     line = reader.readline(MAX_MESSAGE_BYTES + 1)
     if not line:
         return None
@@ -172,7 +172,7 @@ class Broker:
                 self.clients -= 1
                 self.idle_since = time.monotonic()
 
-    def handle(self, message: JsonObject, connection: socket.socket) -> Optional[JsonObject]:
+    def handle(self, message: JsonObject, connection: socket.socket) -> JsonObject | None:
         """The reply to one client message, or None when the client is gone."""
         operation = message.get("op")
         try:
@@ -208,7 +208,7 @@ class Broker:
 
     def instance(
         self, server: LocalServer, environ: dict[str, str], gone: Callable[[], bool]
-    ) -> tuple[ServerProcess, Optional[str]]:
+    ) -> tuple[ServerProcess, str | None]:
         """The running instance for the server and directory, started if needed, plus a notice
         when starting it discarded an earlier instance's state.
 
@@ -229,7 +229,7 @@ class Broker:
 
     def start_instance(
         self, key: Key, server: LocalServer, environ: dict[str, str], generation: int
-    ) -> tuple[ServerProcess, Optional[str]]:
+    ) -> tuple[ServerProcess, str | None]:
         """instance() with the server's starting lock held; `generation` is the number of stops
         of the server when the request arrived."""
         with self.lock:
@@ -253,7 +253,7 @@ class Broker:
             if self.closing:
                 raise McpError("the broker is shutting down; try again")
             self.launches[key] = abort
-        process: Optional[ServerProcess] = None
+        process: ServerProcess | None = None
         try:
             process = launch(server, environ, abort.is_set)
             return process, notice
@@ -349,7 +349,7 @@ class Broker:
         return stopped
 
 
-def exit_on_signal(number: int, frame: Optional[FrameType]) -> None:
+def exit_on_signal(number: int, frame: FrameType | None) -> None:
     raise SystemExit(0)
 
 

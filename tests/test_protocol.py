@@ -4,7 +4,8 @@ import unittest
 from unittest import mock
 
 from support import TOOLS, Json, McpTestCase
-from hax_mcp import LoginRequired, McpError, protocol
+
+from hax_mcp import JsonObject, LoginRequired, McpError, protocol
 
 
 class SessionTests(McpTestCase):
@@ -126,7 +127,7 @@ class ToolTests(unittest.TestCase):
                 "absent": {"type": "string", "x-mcp-header": "Absent"},
             }
         }
-        arguments = {"region": "eu", "options": {"dry": True}}
+        arguments: JsonObject = {"region": "eu", "options": {"dry": True}}
         self.assertEqual(
             protocol.param_headers(schema, arguments),
             {"Mcp-Param-Region": "eu", "Mcp-Param-Dry": "true"},

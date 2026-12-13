@@ -10,7 +10,7 @@ import re
 import tempfile
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
-from typing import Final, Optional, cast
+from typing import Final
 
 from . import JsonObject, JsonValue
 from .text import (
@@ -199,7 +199,7 @@ def alternatives(
         return ["{" + ", ".join(fields) + "}"]
     values = schema.get("additionalProperties")
     patterns = schema.get("patternProperties")
-    if kind == "object" and (patterns or isinstance(values, dict) and values):
+    if kind == "object" and (patterns or (isinstance(values, dict) and values)):
         if patterns or depth >= style.objects:
             return ["{…}"]
         value = " | ".join(alternatives(values, defs, style, depth + 1, refs))
@@ -210,8 +210,9 @@ def alternatives(
 def schema_defs(schema: JsonObject) -> JsonObject:
     defs: JsonObject = {}
     for key in ("definitions", "$defs"):
-        if isinstance(schema.get(key), dict):
-            defs.update(cast(JsonObject, schema[key]))
+        value = schema.get(key)
+        if isinstance(value, dict):
+            defs.update(value)
     return defs
 
 
@@ -229,8 +230,8 @@ def parameters(tool: JsonObject) -> tuple[JsonObject, list[str], JsonObject]:
 
 def signature(
     tool: JsonObject,
-    limit: Optional[int] = None,
-    budget: Optional[int] = None,
+    limit: int | None = None,
+    budget: int | None = None,
     measure: Callable[[str], int] = utf8_bytes,
     style: Style = PLAIN,
 ) -> str:
@@ -284,7 +285,7 @@ def summary(description: object) -> str:
 
 
 def format_tools(
-    tools: Sequence[JsonObject], style: Style = PLAIN, columns: Optional[int] = None
+    tools: Sequence[JsonObject], style: Style = PLAIN, columns: int | None = None
 ) -> str:
     """One line per tool, or within terminal `columns`, the signature and an indented summary, each
     shortened to fit on its own line."""
@@ -379,8 +380,7 @@ def format_result(result: JsonObject, style: Style = PLAIN) -> str:
             name = one_line(block.get("name"))
             note = f"[resource {one_line(block.get('uri'))}{' ' + name if name else ''}]"
             parts.append(style(note, Role.QUIET))
-        elif kind == "resource" and isinstance(block.get("resource"), dict):
-            resource = cast(JsonObject, block["resource"])
+        elif kind == "resource" and isinstance(resource := block.get("resource"), dict):
             if "text" in resource:
                 parts.append(readable_text(resource["text"]))
             else:

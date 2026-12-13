@@ -8,7 +8,7 @@ import sys
 import unicodedata
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Final, Optional, TextIO
+from typing import Final, TextIO
 
 AGENT_LINE_BYTES: Final = 480
 
@@ -63,7 +63,7 @@ def terminal_style(stream: TextIO) -> Style:
     return Style(color)
 
 
-def terminal_columns() -> Optional[int]:
+def terminal_columns() -> int | None:
     """The width of the terminal on which a person reads stdout, or None for other readers."""
     if not read_by_person(sys.stdout):
         return None
@@ -77,7 +77,9 @@ def display_width(text: str) -> int:
     return sum(
         0
         if unicodedata.category(char) in ("Mn", "Me")
-        else 2 if unicodedata.east_asian_width(char) in "WF" else 1
+        else 2
+        if unicodedata.east_asian_width(char) in "WF"
+        else 1
         for char in text
     )
 
@@ -102,11 +104,7 @@ def sanitize_text(value: object) -> str:
         char
         for char in value
         if char in "\n\t"
-        or (
-            ord(char) >= 32
-            and not 127 <= ord(char) <= 159
-            and not 0xD800 <= ord(char) <= 0xDFFF
-        )
+        or (ord(char) >= 32 and not 127 <= ord(char) <= 159 and not 0xD800 <= ord(char) <= 0xDFFF)
     )
 
 

@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 from support import Json, McpTestCase, process_gone
+
 from hax_mcp import McpError, broker, local, protocol
 
 
