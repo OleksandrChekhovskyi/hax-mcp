@@ -76,11 +76,14 @@ hax-mcp servers
 hax-mcp tools linear
 hax-mcp show linear list_issues
 hax-mcp call linear list_issues '{"limit": 5}'
-echo '{"limit": 5}' | hax-mcp call linear list_issues -
+hax-mcp call linear list_issues query='parser crash' limit:=5
+jq -n --arg query "$query" '{$query, limit: 5}' | hax-mcp call linear list_issues -
 ```
 
 `tools` gives an overview of a server's tools, and `show` the full description and parameters of
-the ones named. `call` prints the tool's output and saves images and other binary content to
+the ones named. `call` takes the arguments as one JSON object, `-` to read it from stdin, or as
+`key=value` pairs: `=` passes the value as a string, and `:=` as JSON, for numbers, booleans,
+arrays, and objects. It prints the tool's output and saves images and other binary content to
 temporary files; a tool error goes to stderr with exit status 1. `--json` on `tools`, `show`, and
 `call` writes the raw protocol objects instead, for use with `jq`. Set `NO_COLOR` to turn off
 colors.

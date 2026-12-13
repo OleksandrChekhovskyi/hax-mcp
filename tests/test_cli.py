@@ -64,6 +64,33 @@ class CommandTests(McpTestCase):
         code, _, stderr = self.run_cli("call", "remote", "echo", "[1]")
         self.assertEqual((code, stderr), (1, "arguments must be a JSON object\n"))
 
+    def test_arguments_can_be_key_value_pairs(self) -> None:
+        self.serve()
+        pairs = ("text=a=b", "id=007", "count:=2", 'tags:=["x"]', "--json")
+        stdout = self.run_cli("call", "remote", "echo", *pairs)[1]
+        arguments = json.loads(json.loads(stdout)["content"][0]["text"])
+        self.assertEqual(arguments, {"text": "a=b", "id": "007", "count": 2, "tags": ["x"]})
+
+    def test_empty_argument_sends_no_arguments(self) -> None:
+        self.serve()
+        self.assertEqual(self.run_cli("call", "remote", "echo", ""), (0, "{}\n", ""))
+
+    def test_malformed_pairs_are_errors(self) -> None:
+        self.serve()
+        cases = {
+            ("text",): "expected key=value or key:=JSON, got 'text'\n",
+            (":=1",): "expected key=value or key:=JSON, got ':=1'\n",
+            ("count:=two",): "count: value is not valid JSON: Expecting value: line 1 column 1 "
+            "(char 0)\n",
+            ("text=a", "text:=1"): "text is given more than once\n",
+            ('{"text": "a=b"}', "count:=2"): "a JSON object or - must be the only argument\n",
+            ("count:=2", "-"): "a JSON object or - must be the only argument\n",
+            ("count:=2", ""): "expected key=value or key:=JSON, got ''\n",
+        }
+        for pairs, error in cases.items():
+            with self.subTest(pairs=pairs):
+                self.assertEqual(self.run_cli("call", "remote", "echo", *pairs), (1, "", error))
+
     def test_tool_errors_go_to_stderr_with_failure_status(self) -> None:
         self.serve()
         self.assertEqual(self.run_cli("call", "remote", "fail"), (1, "", "boom\n"))

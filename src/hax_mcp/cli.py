@@ -7,7 +7,7 @@ import shlex
 import sys
 from collections.abc import Sequence
 
-from . import VERSION, JsonObject, LoginRequired, McpError
+from . import VERSION, JsonObject, JsonValue, LoginRequired, McpError
 from .auth import logout, read_credentials
 from .config import (
     LocalServer,
@@ -108,14 +108,49 @@ def format_servers(style: Style = PLAIN) -> str:
     return "\n".join(lines)
 
 
-def read_arguments(value: str | None) -> JsonObject:
-    text = sys.stdin.read() if value == "-" else value or "{}"
+def read_json_arguments(value: str) -> JsonObject:
+    text = sys.stdin.read() if value == "-" else value
     try:
         arguments = json.loads(text)
     except ValueError as error:
         raise McpError(f"arguments are not valid JSON: {error}") from error
     if not isinstance(arguments, dict):
         raise McpError("arguments must be a JSON object")
+    return arguments
+
+
+def parse_pair(text: str) -> tuple[str, JsonValue]:
+    """Parse key=value as a string argument, and key:=value as a JSON one."""
+    key, separator, value = text.partition("=")
+    name = key.removesuffix(":")
+    if not separator or not name:
+        raise McpError(f"expected key=value or key:=JSON, got {text!r}")
+    if name == key:
+        return name, value
+    try:
+        return name, json.loads(value)
+    except ValueError as error:
+        raise McpError(f"{name}: value is not valid JSON: {error}") from error
+
+
+def is_json_argument(text: str) -> bool:
+    # An array counts too, so it gets the error that arguments need an object.
+    return text == "-" or text.lstrip()[:1] in ("{", "[")
+
+
+def read_arguments(values: Sequence[str]) -> JsonObject:
+    if len(values) == 1 and is_json_argument(values[0]):
+        return read_json_arguments(values[0])
+    if len(values) == 1 and not values[0]:
+        return {}  # as from an empty "$args" in a script
+    arguments: JsonObject = {}
+    for text in values:
+        if is_json_argument(text):
+            raise McpError("a JSON object or - must be the only argument")
+        name, value = parse_pair(text)
+        if name in arguments:
+            raise McpError(f"{name} is given more than once")
+        arguments[name] = value
     return arguments
 
 
@@ -139,7 +174,12 @@ def build_parser() -> argparse.ArgumentParser:
     call = commands.add_parser("call", help="call a tool")
     call.add_argument("server")
     call.add_argument("tool")
-    call.add_argument("arguments", nargs="?", help="JSON object, or - to read stdin")
+    call.add_argument(
+        "arguments",
+        nargs="*",
+        metavar="argument",
+        help="one JSON object, - to read it from stdin, or key=value (string) and key:=JSON pairs",
+    )
     call.add_argument("--json", action="store_true", help="write the raw result as JSON")
 
     add = commands.add_parser(
