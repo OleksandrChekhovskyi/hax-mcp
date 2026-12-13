@@ -124,14 +124,14 @@ class StdioTests(McpTestCase):
     def test_close_stops_helpers_that_outlive_the_server(self) -> None:
         process = self.launch()
         helper = int(self.call_text(process, "spawn_helper"))
-        with mock.patch.object(stdio, "STOP_GRACE_S", 0.2):
+        with mock.patch.object(stdio, "STOP_GRACE_S", 0.05):
             process.close()
         self.assertTrue(process_gone(helper))
 
     def test_exit_stops_helpers_left_behind(self) -> None:
         process = self.launch()
         helper = int(self.call_text(process, "spawn_helper"))
-        with mock.patch.object(stdio, "STOP_GRACE_S", 0.2):
+        with mock.patch.object(stdio, "STOP_GRACE_S", 0.05):
             with self.assertRaises(stdio.ServerExited):
                 protocol.call_tool(process, "crash", {})
             self.assertTrue(process_gone(helper))

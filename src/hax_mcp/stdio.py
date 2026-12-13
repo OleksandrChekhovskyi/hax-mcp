@@ -315,6 +315,9 @@ class ServerProcess:
     def wait_stopped(self, timeout: float) -> bool:
         """Wait until the server and every process left in its group have exited."""
         deadline = time.monotonic() + timeout
+        # Popen.wait polls at a growing interval, so a server that exits at once is seen at once.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            self.process.wait(timeout)
         while self.process.poll() is None or self.group_alive():
             if time.monotonic() >= deadline:
                 return False

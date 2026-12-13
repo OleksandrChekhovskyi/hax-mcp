@@ -174,7 +174,8 @@ class BrokerTests(McpTestCase):
         while not self.received():
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.02)
-        time.sleep(0.2)
+        if calls > 1:
+            time.sleep(0.2)
         return threads, errors, self.received()[0]["pid"]
 
     def test_stop_ends_a_server_still_starting(self) -> None:

@@ -17,7 +17,7 @@ import socket
 import threading
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from types import FrameType
 from typing import IO, Final, cast
 
@@ -25,7 +25,7 @@ from . import JsonObject, JsonValue, McpError
 from .config import LocalServer, runtime_dir, state_dir
 from .stdio import POLL_S, Cancelled, ServerProcess, launch
 
-ACCEPT_POLL_S: Final = 1
+ACCEPT_POLL_S: Final = 0.25
 DRAIN_S: Final = 5
 IDLE_EXIT_S: Final = 300
 MAX_MESSAGE_BYTES: Final = 64 * 1024 * 1024
@@ -100,6 +100,8 @@ class Broker:
         # Counts stops of each server, so requests queued before a stop fail instead of starting
         # the server again, however the lock happens to pass between them and the stop.
         self.generations: dict[Key, int] = {}
+        # Closes underway, whose processes may already have left `instances`.
+        self.closes = 0
         self.clients = 0
         self.idle_since = time.monotonic()
         self.closing = False
@@ -152,6 +154,10 @@ class Broker:
         with self.lock:
             keys = set(self.instances) | set(self.launches)
         self.stop_instances(sorted(keys))
+        # Exiting would leave the servers of closes still underway running. Each close ends within
+        # its grace periods, so this needs no deadline of its own.
+        while self.closes:
+            time.sleep(0.05)
 
     def serve_client(self, connection: socket.socket) -> None:
         try:
@@ -275,17 +281,18 @@ class Broker:
         Their starting locks are not taken: requests for two projects under the new entry would
         each hold their own while waiting for the other's.
         """
-        with self.lock:
-            outdated = [
-                key
-                for key, process in self.instances.items()
-                if key[0] == server.name
-                and process.exited is None
-                and not process.server.same_entry(server)
-            ]
-            processes = [self.instances.pop(key) for key in outdated]
-        for process in processes:
-            process.close()
+        with self.close_underway():
+            with self.lock:
+                outdated = [
+                    key
+                    for key, process in self.instances.items()
+                    if key[0] == server.name
+                    and process.exited is None
+                    and not process.server.same_entry(server)
+                ]
+                processes = [self.instances.pop(key) for key in outdated]
+            for process in processes:
+                process.close()
         return bool(processes)
 
     def status(self) -> list[JsonValue]:
@@ -332,21 +339,34 @@ class Broker:
         aborted."""
         stopped: list[JsonObject] = []
         threads = []
-        for key in keys:
-            with self.lock:
-                starting = self.starting.setdefault(key, threading.Lock())
-            with starting, self.lock:
-                process = self.instances.pop(key, None)
-            if process is None:
-                continue
-            if process.exited is None:
-                stopped.append({"name": key[0], "cwd": key[1]})
-            thread = threading.Thread(target=process.close)
-            thread.start()
-            threads.append(thread)
-        for thread in threads:
-            thread.join()
+        with self.close_underway():
+            for key in keys:
+                with self.lock:
+                    starting = self.starting.setdefault(key, threading.Lock())
+                with starting, self.lock:
+                    process = self.instances.pop(key, None)
+                if process is None:
+                    continue
+                if process.exited is None:
+                    stopped.append({"name": key[0], "cwd": key[1]})
+                thread = threading.Thread(target=process.close)
+                thread.start()
+                threads.append(thread)
+            for thread in threads:
+                thread.join()
         return stopped
+
+    @contextlib.contextmanager
+    def close_underway(self) -> Generator[None, None, None]:
+        """Count a close for shutdown to wait out. Enter it before taking processes out of
+        `instances`, so shutdown never finds a process in neither place."""
+        with self.lock:
+            self.closes += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.closes -= 1
 
 
 def exit_on_signal(number: int, frame: FrameType | None) -> None:
