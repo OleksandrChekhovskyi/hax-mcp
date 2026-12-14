@@ -16,7 +16,7 @@ from .text import one_line
 from .transport import http_request, parse_json_object, require_secure
 
 REFRESH_MARGIN_S: Final = 60
-TERMINAL_OAUTH_ERRORS: Final = {"invalid_grant", "invalid_client", "unauthorized_client"}
+REJECTION_OAUTH_ERRORS: Final = {"invalid_grant", "invalid_client", "unauthorized_client"}
 
 
 def credentials_path() -> str:
@@ -66,9 +66,10 @@ def load_login(server: Server) -> JsonObject | None:
     return entry if isinstance(entry.get("access_token"), str) else None
 
 
-def token_expiring(entry: JsonObject) -> bool:
+def token_expiring(entry: JsonObject, margin_s: float = REFRESH_MARGIN_S) -> bool:
+    """Whether the access token expires within `margin_s`; a margin of 0 asks whether it has."""
     expires_at = entry.get("expires_at")
-    return isinstance(expires_at, (int, float)) and expires_at - time.time() < REFRESH_MARGIN_S
+    return isinstance(expires_at, (int, float)) and expires_at - time.time() < margin_s
 
 
 def login_required(server: str, problem: str = "login required") -> str:
@@ -76,7 +77,8 @@ def login_required(server: str, problem: str = "login required") -> str:
 
 
 def oauth_error_text(data: JsonObject, status: int) -> str:
-    text = one_line(data.get("error_description")) or one_line(data.get("error"))
+    error, description = one_line(data.get("error")), one_line(data.get("error_description"))
+    text = f"{error}: {description}" if error and description else error or description
     return (text or f"HTTP {status}")[:200]
 
 
@@ -105,6 +107,7 @@ def apply_tokens(entry: JsonObject, response: JsonObject) -> bool:
     if not isinstance(access_token, str) or str(token_type).lower() != "bearer":
         return False
     entry["access_token"] = access_token
+    entry.pop("refresh_rejected", None)
     if isinstance(response.get("refresh_token"), str):
         entry["refresh_token"] = response["refresh_token"]
     expires_in = response.get("expires_in")
@@ -119,11 +122,14 @@ def refresh_login(server: Server, seen: JsonObject, force: bool) -> JsonObject:
     """Return a usable login, refreshing it when expiring or, with `force`, unconditionally.
 
     Another process may have refreshed the login since `seen` was read; its token is adopted
-    rather than redeeming the rotated refresh token again. Only an explicit OAuth rejection
-    removes the login: proxies produce 4xx statuses that say nothing about the grant.
+    rather than redeeming the rotated refresh token again.
+
+    An explicit OAuth rejection asks for a new login but keeps the stored one with the reason in
+    its "refresh_rejected": servers also reject valid refresh tokens over passing faults, and the
+    next use retries. Other failures, such as 4xx statuses from proxies, are reported as transient.
     """
     expired = LoginRequired(login_required(server.name, "login expired"))
-    status, response, rejected = 0, cast(JsonObject, {}), False
+    reason, rejected = "", False
     with locked_credentials() as credentials:
         entry = credentials.get(server.name)
         if entry is None or entry.get("url") != server.url:
@@ -142,12 +148,13 @@ def refresh_login(server: Server, seen: JsonObject, force: bool) -> JsonObject:
         status, response = token_request(entry, form)
         if status == 200 and apply_tokens(entry, response):
             return entry
-        rejected = status in (400, 401) and response.get("error") in TERMINAL_OAUTH_ERRORS
+        reason = oauth_error_text(response, status)
+        rejected = status in (400, 401) and response.get("error") in REJECTION_OAUTH_ERRORS
         if rejected:
-            del credentials[server.name]
+            entry["refresh_rejected"] = {"at": int(time.time()), "reason": reason}
     if rejected:
-        raise expired
-    raise McpError(f"{server.name}: token refresh failed: {oauth_error_text(response, status)}")
+        raise LoginRequired(login_required(server.name, f"refresh rejected ({reason})"))
+    raise McpError(f"{server.name}: token refresh failed: {reason}")
 
 
 def logout(name: str) -> bool:

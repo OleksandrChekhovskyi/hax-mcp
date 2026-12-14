@@ -7,6 +7,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -32,6 +33,16 @@ class CommandTests(McpTestCase):
                 "gh  https://example.com/mcp  [token]",
                 "local  npx",
             ],
+        )
+
+    def test_servers_shows_rejected_refresh(self) -> None:
+        fake = self.serve()
+        rejection = {"at": 1797248580, "reason": "invalid_grant: expired"}
+        self.store_login(fake, access_token="t", refresh_rejected=rejection)
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(rejection["at"]))
+        self.assertEqual(
+            self.run_cli("servers")[1].strip(),
+            f"remote  {fake.base}/mcp  [refresh rejected {when}: invalid_grant: expired]",
         )
 
     def test_terminal_gets_a_colored_tool_overview_but_raw_json(self) -> None:

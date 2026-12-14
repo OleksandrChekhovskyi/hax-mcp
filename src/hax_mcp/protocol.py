@@ -163,6 +163,7 @@ class Session:
         self.server = server
         self.login = load_login(server)
         self.refreshed = False
+        self.refresh_error: McpError | None = None
         self.modern = False
         self.legacy_version: str | None = None
         self.session_id: str | None = None
@@ -204,7 +205,14 @@ class Session:
 
     def send(self, message: JsonObject, headers: dict[str, str]) -> RpcReply:
         if self.login is not None and not self.refreshed and token_expiring(self.login):
-            self.refresh(force=False)
+            try:
+                self.refresh(force=False)
+            except McpError as error:
+                # The token works until it expires; the failure matters only if it is refused.
+                # A login removed meanwhile, as by logout, is not to be used at all.
+                if token_expiring(self.login, margin_s=0) or load_login(self.server) is None:
+                    raise
+                self.refresh_error = error
         reply = post_rpc(self.server.url, message, self.headers(headers))
         if reply.status == 401 and self.login is not None and not self.refreshed:
             self.refresh(force=True)
@@ -212,6 +220,8 @@ class Session:
         if reply.status == 401:
             if self.server.has_authorization():
                 raise McpError(f"{self.server.name}: server rejected the configured credentials")
+            if self.refresh_error is not None:
+                raise self.refresh_error
             raise LoginRequired(login_required(self.server.name))
         return reply
 

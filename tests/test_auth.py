@@ -81,12 +81,59 @@ class RefreshTests(McpTestCase):
         self.assertEqual(fake.methods(), ["tools/list", "tools/list"])
         self.assertEqual(len(fake.token_forms), 1)
 
-    def test_revoked_refresh_token_removes_login(self) -> None:
+    def test_rejected_refresh_keeps_login_with_reason(self) -> None:
         fake = self.serve(token="token-2")
         self.store_login(fake, access_token="stale", refresh_token="revoked")
-        with self.assertRaisesRegex(LoginRequired, "login expired"):
+        with self.assertRaisesRegex(
+            LoginRequired, r"refresh rejected \(invalid_grant: refresh token revoked\)"
+        ):
             self.list_tools()
-        self.assertNotIn("remote", self.credentials())
+        entry = self.credentials()["remote"]
+        self.assertEqual(entry["refresh_token"], "revoked")
+        self.assertEqual(
+            entry["refresh_rejected"]["reason"], "invalid_grant: refresh token revoked"
+        )
+
+    def test_successful_refresh_clears_recorded_rejection(self) -> None:
+        fake = self.serve(token="token-2")
+        rejection = {"at": 0, "reason": "invalid_client"}
+        self.store_login(
+            fake, access_token="token-1", refresh_token="refresh-1", refresh_rejected=rejection
+        )
+        self.list_tools()
+        self.assertNotIn("refresh_rejected", self.credentials()["remote"])
+
+    def test_failed_refresh_leaves_unexpired_token_in_use(self) -> None:
+        fake = self.serve(token="token-1")
+        expires_at = time.time() + 30
+        self.store_login(
+            fake, access_token="token-1", refresh_token="revoked", expires_at=expires_at
+        )
+        self.list_tools()
+        self.assertEqual(fake.methods(), ["tools/list"])
+        self.assertIn("refresh_rejected", self.credentials()["remote"])
+
+    def test_unexpired_token_is_not_used_after_logout(self) -> None:
+        fake = self.serve(token="token-1")
+        expires_at = time.time() + 30
+        self.store_login(
+            fake, access_token="token-1", refresh_token="refresh-1", expires_at=expires_at
+        )
+        with protocol.Session(self.server()) as session:
+            auth.logout("remote")
+            with self.assertRaisesRegex(LoginRequired, "login expired"):
+                protocol.list_tools(session)
+        self.assertEqual(fake.methods(), [])
+
+    def test_failed_refresh_is_reported_when_unexpired_token_is_refused(self) -> None:
+        fake = self.serve(token="token-9")
+        expires_at = time.time() + 30
+        self.store_login(
+            fake, access_token="token-1", refresh_token="revoked", expires_at=expires_at
+        )
+        with self.assertRaisesRegex(LoginRequired, "refresh rejected"):
+            self.list_tools()
+        self.assertEqual(len(fake.token_forms), 1)
 
     def test_transient_refresh_failure_keeps_login(self) -> None:
         fake = self.serve(token="token-2")

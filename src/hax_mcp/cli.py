@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import sys
+import time
 from collections.abc import Sequence
 
 from . import VERSION, JsonObject, JsonValue, LoginRequired, McpError
@@ -30,6 +31,7 @@ from .text import (
     Role,
     Style,
     dump_json,
+    one_line,
     sanitize_text,
     terminal_columns,
     terminal_style,
@@ -80,6 +82,16 @@ def check_server(name: str) -> str:
     return f"added {name} ({count} tools)"
 
 
+def login_state(entry: JsonObject, style: Style) -> str:
+    rejection = entry.get("refresh_rejected")
+    if not isinstance(rejection, dict):
+        return style("[logged in]", Role.OK)
+    at = rejection.get("at")
+    when = time.strftime(" %Y-%m-%d %H:%M", time.localtime(at)) if isinstance(at, int) else ""
+    reason = one_line(rejection.get("reason"))
+    return style(f"[refresh rejected{when}: {reason}]", Role.WARN)
+
+
 def format_servers(style: Style = PLAIN) -> str:
     config = load_config()
     if not config:
@@ -101,7 +113,7 @@ def format_servers(style: Style = PLAIN) -> str:
         if isinstance(headers, dict) and any(k.lower() == "authorization" for k in headers):
             state = "  " + style("[token]", Role.OK)
         elif name in credentials:
-            state = "  " + style("[logged in]", Role.OK)
+            state = "  " + login_state(credentials[name], style)
         else:
             state = ""
         lines.append(f"{label}  {url}{state}")
