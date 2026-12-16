@@ -7,7 +7,7 @@ import unittest
 from support import TOOLS
 
 from hax_mcp import JsonObject, JsonValue, render
-from hax_mcp.text import AGENT_LINE_BYTES, SGR, Style
+from hax_mcp.text import SGR, Style
 
 
 class SchemaTests(unittest.TestCase):
@@ -197,7 +197,7 @@ class ToolTests(unittest.TestCase):
             "inputSchema": {"properties": properties, "required": ["q"]},
         }
         line = render.format_tools([tool])
-        self.assertLessEqual(len(line.encode()), AGENT_LINE_BYTES)
+        self.assertLessEqual(len(line.encode()), render.TOOL_LINE_BYTES)
         self.assertTrue(line.startswith("t(q: integer, p0?: …, "))
         self.assertIn('"a_long_allowed_value_0"', line)
 
@@ -211,8 +211,8 @@ class ToolTests(unittest.TestCase):
         }
         untyped = render.signature(tool) + " — " + "x" * 120
         abbreviated_bytes = len(untyped.encode()) + len(names) * len(": …".encode())
-        self.assertLessEqual(len(untyped.encode()), AGENT_LINE_BYTES)
-        self.assertGreater(abbreviated_bytes, AGENT_LINE_BYTES)
+        self.assertLessEqual(len(untyped.encode()), render.TOOL_LINE_BYTES)
+        self.assertGreater(abbreviated_bytes, render.TOOL_LINE_BYTES)
         self.assertEqual(render.format_tools([tool]), untyped)
 
     def test_tool_list_keeps_parameter_names_beyond_the_line_budget(self) -> None:
@@ -224,7 +224,7 @@ class ToolTests(unittest.TestCase):
             "inputSchema": {"properties": properties},
         }
         line = render.format_tools([tool])
-        self.assertGreater(len(line.encode()), AGENT_LINE_BYTES)
+        self.assertGreater(len(line.encode()), render.TOOL_LINE_BYTES)
         self.assertEqual(line, render.signature(tool) + " — " + "x" * 120)
 
     def test_tool_list_measures_lone_surrogates(self) -> None:

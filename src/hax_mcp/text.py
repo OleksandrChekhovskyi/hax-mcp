@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Final, TextIO
 
+# Legacy: hax before 0.8.0 cuts tool output lines at 500 bytes. Remove the line splitting once that
+# version is the oldest supported.
 AGENT_LINE_BYTES: Final = 480
 
 
@@ -50,17 +52,12 @@ PLAIN: Final = Style(color=False)
 
 
 def read_by_person(stream: TextIO) -> bool:
-    # Agents may run commands in a terminal too, but want escape-free, complete lines.
-    return stream.isatty() and not os.environ.get("AI_AGENT")
+    # A dumb terminal shows no escapes, and agents that run commands in a terminal often use one.
+    return stream.isatty() and os.environ.get("TERM") != "dumb"
 
 
 def terminal_style(stream: TextIO) -> Style:
-    color = (
-        read_by_person(stream)
-        and not os.environ.get("NO_COLOR")
-        and os.environ.get("TERM") != "dumb"
-    )
-    return Style(color)
+    return Style(read_by_person(stream) and not os.environ.get("NO_COLOR"))
 
 
 def terminal_columns() -> int | None:
@@ -153,8 +150,8 @@ def write_output(value: str, raw: bool = False, style: Style = PLAIN) -> None:
     a coloring `style` keeps its SGR sequences."""
     if not raw:
         value = sanitize_styled(value) if style.color else sanitize_text(value)
-        # hax elides line content beyond 500 bytes from tool results.
-        if os.environ.get("AI_AGENT") == "hax":
+        # Terminal output does not reach hax, and a split could cut its color sequences.
+        if os.environ.get("AI_AGENT") == "hax" and not read_by_person(sys.stdout):
             parts = (split_long_line(line, AGENT_LINE_BYTES) for line in value.splitlines())
             value = "\n".join(part for line_parts in parts for part in line_parts)
     sys.stdout.write(value if value.endswith("\n") else value + "\n")

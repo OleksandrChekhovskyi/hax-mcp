@@ -14,7 +14,6 @@ from typing import Final
 
 from . import JsonObject, JsonValue
 from .text import (
-    AGENT_LINE_BYTES,
     PLAIN,
     Role,
     Style,
@@ -25,6 +24,8 @@ from .text import (
     sanitize_text,
 )
 
+# A tool's line in a listing for agents: a long schema gives up detail rather than crowd the list.
+TOOL_LINE_BYTES: Final = 480
 SIGNATURE_PARAMS: Final = 8
 SUMMARY_CHARS: Final = 120
 TYPE_CHARS: Final = 300
@@ -293,9 +294,8 @@ def format_tools(
     for tool in tools:
         text = summary(tool.get("description"))
         if columns is None:
-            # Keep each tool on one line where hax splits long ones.
             suffix = f" — {text}" if text else ""
-            budget = AGENT_LINE_BYTES - utf8_bytes(suffix)
+            budget = TOOL_LINE_BYTES - utf8_bytes(suffix)
             line = signature(tool, SIGNATURE_PARAMS, budget, utf8_bytes, style)
             lines.append(line + style(suffix, Role.QUIET))
             continue

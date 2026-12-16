@@ -5,7 +5,7 @@ import os
 import unittest
 from unittest import mock
 
-import support  # noqa: F401
+from support import TerminalOutput
 
 from hax_mcp import text
 
@@ -22,6 +22,16 @@ class TextTests(unittest.TestCase):
                 text.write_output(value, raw)
             lines = stdout.getvalue().splitlines()
             self.assertEqual(all(len(x) <= text.AGENT_LINE_BYTES for x in lines), split)
+
+    def test_hax_output_on_a_terminal_keeps_lines_whole(self) -> None:
+        value = "\x1b[1m" + "word " * 300 + "\x1b[0m"
+        for style in (text.Style(color=True), text.PLAIN):
+            stdout = TerminalOutput()
+            with mock.patch.dict(os.environ, {"AI_AGENT": "hax", "TERM": "xterm"}, clear=True):
+                with mock.patch("sys.stdout", stdout):
+                    text.write_output(value, style=style)
+            lines = stdout.getvalue().splitlines()
+            self.assertEqual(len(lines), 1, style)
 
     def test_output_strips_terminal_controls(self) -> None:
         stdout = io.StringIO()
@@ -49,6 +59,11 @@ class TextTests(unittest.TestCase):
             with mock.patch("shutil.get_terminal_size", return_value=unsized):
                 self.assertEqual(text.terminal_columns(), 80)
 
+    def test_dumb_terminal_gets_the_layout_for_other_readers(self) -> None:
+        stdout = mock.Mock(isatty=lambda: True)
+        with mock.patch("sys.stdout", stdout), mock.patch.dict(os.environ, {"TERM": "dumb"}):
+            self.assertIsNone(text.terminal_columns())
+
     def test_color_needs_a_terminal_without_opt_outs(self) -> None:
         cases = [
             ({}, True, True),
@@ -56,7 +71,7 @@ class TextTests(unittest.TestCase):
             ({"NO_COLOR": "1"}, True, False),
             ({"NO_COLOR": ""}, True, True),
             ({"TERM": "dumb"}, True, False),
-            ({"AI_AGENT": "hax"}, True, False),
+            ({"AI_AGENT": "hax"}, True, True),
         ]
         for environment, tty, color in cases:
             stream = mock.Mock(isatty=lambda tty=tty: tty)
