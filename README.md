@@ -56,6 +56,12 @@ MCP clients use, so snippets from server documentation can also be pasted in by 
 `${VAR}` in a server's entry is replaced with the environment variable when the server is used,
 so tokens can stay out of the file; quote it in the shell so it is stored as written.
 
+A project can also declare servers in a `.mcp.json` at its root (the nearest directory containing
+`.git`), in the same format, as other MCP clients read it. They are available when hax-mcp runs
+inside the project, override configured servers of the same name, and are marked `(.mcp.json)`
+in `hax-mcp servers`; `add` and `remove` change only `servers.json`. A project's servers run
+whatever command its file names, so use them only in projects you trust.
+
 ## Login
 
 Servers that use OAuth need a one-time login in a terminal:

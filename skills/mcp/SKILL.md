@@ -5,7 +5,8 @@ description: Use tools of MCP servers the user has configured.
 
 # MCP
 
-`hax-mcp` calls tools of the MCP servers the user configured. Discover progressively: list only
+`hax-mcp` calls tools of the MCP servers the user configured, and of those the project declares
+in its `.mcp.json`, which are available only inside the project. Discover progressively: list only
 the servers and tools the task needs.
 
 ```sh
