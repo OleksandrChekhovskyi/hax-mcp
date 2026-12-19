@@ -15,6 +15,8 @@ from .transport import require_secure
 
 PROTOCOLS: Final = ("auto", "legacy", PROTOCOL_VERSION)
 SERVER_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# Servers a project declares in this file at its root, as other MCP clients read them.
+PROJECT_CONFIG: Final = ".mcp.json"
 
 
 @dataclass
@@ -125,7 +127,10 @@ def write_json(path: str, data: JsonValue) -> None:
 
 def read_config() -> JsonObject:
     """The whole configuration file, whose other keys `add` and `remove` preserve."""
-    path = config_path()
+    return read_config_file(config_path())
+
+
+def read_config_file(path: str) -> JsonObject:
     try:
         with open(path, encoding="utf-8") as file:
             data = json.load(file)
@@ -138,9 +143,25 @@ def read_config() -> JsonObject:
     return data
 
 
-def load_config() -> dict[str, JsonObject]:
-    servers = cast(JsonObject, read_config().get("mcpServers", {}))
+def server_entries(data: JsonObject) -> dict[str, JsonObject]:
+    servers = cast(JsonObject, data.get("mcpServers", {}))
     return {name: entry for name, entry in servers.items() if isinstance(entry, dict)}
+
+
+def project_config_path() -> str | None:
+    """The .mcp.json at the root of the project containing the current directory, if any."""
+    path = os.path.join(project_dir(os.getcwd()), PROJECT_CONFIG)
+    return path if os.path.isfile(path) else None
+
+
+def load_project_config() -> dict[str, JsonObject]:
+    path = project_config_path()
+    return server_entries(read_config_file(path)) if path else {}
+
+
+def load_config() -> dict[str, JsonObject]:
+    """The configured servers, where the project's .mcp.json overrides servers of the same name."""
+    return {**server_entries(read_config()), **load_project_config()}
 
 
 def expand_env(value: str, server: str) -> str:
@@ -266,5 +287,7 @@ def remove_server(name: str) -> None:
     data = read_config()
     servers = cast(JsonObject, data.get("mcpServers", {}))
     if servers.pop(name, None) is None:
+        if name in load_project_config():
+            raise McpError(f"{name} is declared in {project_config_path()}; edit that file instead")
         raise McpError(f"unknown server {name!r}; see hax-mcp servers")
     write_json(config_path(), data)

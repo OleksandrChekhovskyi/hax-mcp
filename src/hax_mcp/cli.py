@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from . import VERSION, JsonObject, JsonValue, LoginRequired, McpError
 from .auth import logout, read_credentials
 from .config import (
+    PROJECT_CONFIG,
     LocalServer,
     Server,
     add_local_server,
@@ -18,6 +19,7 @@ from .config import (
     config_path,
     get_server,
     load_config,
+    load_project_config,
     project_dir,
     remove_server,
 )
@@ -95,11 +97,14 @@ def login_state(entry: JsonObject, style: Style) -> str:
 def format_servers(style: Style = PLAIN) -> str:
     config = load_config()
     if not config:
-        return f"no servers configured in {config_path()}"
+        return f"no servers configured in {config_path()} or a project {PROJECT_CONFIG}"
+    project = set(load_project_config())
     credentials = read_credentials()
     lines = []
     for name, entry in config.items():
         label = style(name, Role.NAME)
+        if name in project:
+            label += " " + style(f"({PROJECT_CONFIG})", Role.QUIET)
         command, args = entry.get("command"), entry.get("args", [])
         if isinstance(command, str):
             words = [command, *args] if isinstance(args, list) else [command]

@@ -35,6 +35,20 @@ class CommandTests(McpTestCase):
             ],
         )
 
+    def test_servers_marks_project_servers(self) -> None:
+        self.configure({"global": {"command": "npx"}})
+        project = self.root / "project"
+        (project / ".git").mkdir(parents=True)
+        (project / ".mcp.json").write_text(
+            json.dumps({"mcpServers": {"xcode": {"command": "xcrun", "args": ["mcpbridge"]}}})
+        )
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(project)
+        self.assertEqual(
+            self.run_cli("servers")[1].splitlines(),
+            ["global  npx", "xcode (.mcp.json)  xcrun mcpbridge"],
+        )
+
     def test_servers_shows_rejected_refresh(self) -> None:
         fake = self.serve()
         rejection = {"at": 1797248580, "reason": "invalid_grant: expired"}

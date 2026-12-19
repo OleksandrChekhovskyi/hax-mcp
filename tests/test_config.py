@@ -158,6 +158,39 @@ class ConfigTests(McpTestCase):
         with self.assertRaisesRegex(McpError, "unknown server"):
             config.remove_server("s")
 
+    def project(self, servers: Json) -> pathlib.Path:
+        """Run from a subdirectory of a project whose .mcp.json declares `servers`."""
+        project = self.root / "project"
+        (project / ".git").mkdir(parents=True)
+        (project / "sub").mkdir()
+        (project / ".mcp.json").write_text(json.dumps({"mcpServers": servers}))
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(project / "sub")
+        return project
+
+    def test_project_servers_override_configured_ones(self) -> None:
+        self.configure({"s": {"url": "https://a.example"}, "t": {"url": "https://b.example"}})
+        project = self.project({"t": {"type": "stdio", "command": "sh"}})
+        self.assertEqual(config.load_config()["s"], {"url": "https://a.example"})
+        server = self.local_server("t")
+        self.assertEqual((server.command, server.cwd), (shutil.which("sh"), str(project.resolve())))
+        os.chdir(self.root)
+        self.assertEqual(config.load_config()["t"], {"url": "https://b.example"})
+
+    def test_invalid_project_file_is_reported(self) -> None:
+        project = self.project({})
+        (project / ".mcp.json").write_text("[]")
+        with self.assertRaisesRegex(McpError, r"\.mcp\.json: expected an object"):
+            config.load_config()
+
+    def test_add_and_remove_leave_the_project_file_alone(self) -> None:
+        project = self.project({"s": {"command": "sh"}})
+        config.add_server("t", "https://example.com/mcp", {})
+        self.assertEqual(self.read(), {"mcpServers": {"t": {"url": "https://example.com/mcp"}}})
+        with self.assertRaisesRegex(McpError, "declared in .*\\.mcp\\.json"):
+            config.remove_server("s")
+        self.assertIn('"s"', (project / ".mcp.json").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
