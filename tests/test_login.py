@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 from unittest import mock
 
-from support import FakeServer, FakeTty, McpTestCase
+from support import FakeTty, McpTestCase
 
 from hax_mcp import McpError, login
 
@@ -66,8 +66,7 @@ class LoginTests(McpTestCase):
         self.addCleanup(patch.stop)
         return threads
 
-    def login(self, follow: bool, cimd: bool = False) -> FakeServer:
-        fake = self.serve(token="unset", cimd=cimd)
+    def login(self, follow: bool = True) -> None:
         tty = FakeTty()
         self.addCleanup(tty.close)
         threads = self.browse(follow, tty)
@@ -75,10 +74,10 @@ class LoginTests(McpTestCase):
             login.login(self.server())
         for thread in threads:
             thread.join()
-        return fake
 
     def test_login_through_loopback_redirect(self) -> None:
-        fake = self.login(follow=True)
+        fake = self.serve(token="unset")
+        self.login()
         entry = self.credentials()["remote"]
         self.assertEqual((entry["access_token"], entry["refresh_token"]), ("token-2", "refresh-2"))
         self.assertEqual(entry["client_id"], "client-1")
@@ -88,17 +87,59 @@ class LoginTests(McpTestCase):
         self.assertEqual(fake.authorize_query["resource"], f"{fake.base}/mcp")
 
     def test_login_accepts_pasted_redirect(self) -> None:
+        self.serve(token="unset")
         self.login(follow=False)
         self.assertEqual(self.credentials()["remote"]["access_token"], "token-2")
 
+    def test_login_with_pre_registered_client(self) -> None:
+        fake = self.serve(token="unset")
+        fake.client_id = "pre-registered-client"
+        metadata = fake.metadata()
+        del metadata["registration_endpoint"]
+        with socket.create_server(("127.0.0.1", 0)) as probe:
+            port = probe.getsockname()[1]
+        self.configure(
+            {
+                "remote": {
+                    "url": f"{fake.base}/mcp",
+                    "oauth": {"client_id": fake.client_id, "callback_port": port},
+                }
+            }
+        )
+        with mock.patch.object(fake, "metadata", return_value=metadata):
+            self.login()
+        self.assertEqual(fake.authorize_query["client_id"], "pre-registered-client")
+        self.assertEqual(fake.authorize_query["redirect_uri"], f"http://127.0.0.1:{port}/callback")
+        self.assertEqual(self.credentials()["remote"]["access_token"], "token-2")
+
+    def test_login_with_configured_callback_port(self) -> None:
+        for cimd in (False, True):
+            with self.subTest(cimd=cimd):
+                fake = self.serve(token="unset", cimd=cimd)
+                with socket.create_server(("127.0.0.1", 0)) as probe:
+                    port = probe.getsockname()[1]
+                self.configure(
+                    {"remote": {"url": f"{fake.base}/mcp", "oauth": {"callback_port": port}}}
+                )
+                self.login()
+                redirect = f"http://127.0.0.1:{port}/callback"
+                self.assertEqual(fake.authorize_query["redirect_uri"], redirect)
+                self.assertEqual(fake.token, "token-2")
+                if not cimd:
+                    registration = next(
+                        body for method, _, body in fake.log if method == "register"
+                    )
+                    self.assertEqual(registration["redirect_uris"], [redirect])
+
     def test_login_prefers_client_metadata_document(self) -> None:
+        fake = self.serve(token="unset", cimd=True)
         with socket.socket() as busy, socket.socket() as probe:
             busy.bind(("127.0.0.1", 0))
             probe.bind(("127.0.0.1", 0))
             ports = (busy.getsockname()[1], probe.getsockname()[1])
             probe.close()
             with mock.patch.object(login, "REDIRECT_PORTS", ports):
-                fake = self.login(follow=True, cimd=True)
+                self.login()
         self.assertNotIn("register", fake.methods())
         self.assertEqual(fake.authorize_query["client_id"], login.CLIENT_ID_URL)
         redirect = f"http://127.0.0.1:{ports[1]}/callback"

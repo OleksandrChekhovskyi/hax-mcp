@@ -17,11 +17,18 @@ PROTOCOLS: Final = ("auto", "legacy", PROTOCOL_VERSION)
 SERVER_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
+@dataclass(frozen=True)
+class OAuthSettings:
+    client_id: str | None = None
+    callback_port: int | None = None
+
+
 @dataclass
 class Server:
     name: str
     url: str
     headers: dict[str, str]
+    oauth: OAuthSettings = OAuthSettings()
 
     def has_authorization(self) -> bool:
         return any(name.lower() == "authorization" for name in self.headers)
@@ -231,7 +238,21 @@ def get_server(name: str) -> Server | LocalServer:
     if not isinstance(headers, dict) or not all(isinstance(v, str) for v in headers.values()):
         raise McpError(f'{name}: "headers" must map header names to strings')
     expanded = {key: expand_env(cast(str, value), name) for key, value in headers.items()}
-    return Server(name, require_secure(expand_env(url, name)), expanded)
+    settings = entry.get("oauth", {})
+    if not isinstance(settings, dict):
+        raise McpError(f'{name}: "oauth" must be an object')
+    client_id = None
+    if "client_id" in settings:
+        client_id = settings["client_id"]
+        if not isinstance(client_id, str) or not (client_id := expand_env(client_id, name)).strip():
+            raise McpError(f'{name}: "oauth.client_id" must be a non-empty string')
+    port = None
+    if "callback_port" in settings:
+        port = settings["callback_port"]
+        if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+            raise McpError(f'{name}: "oauth.callback_port" must be an integer from 1 to 65535')
+    oauth = OAuthSettings(client_id, port)
+    return Server(name, require_secure(expand_env(url, name)), expanded, oauth)
 
 
 def add_entry(name: str, entry: JsonObject) -> None:

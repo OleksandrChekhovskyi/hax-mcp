@@ -69,6 +69,12 @@ paste the URL the browser ends on instead. Tokens are kept readable only by you 
 `~/.local/state/hax-mcp` and refreshed automatically; `hax-mcp logout linear` removes them.
 Servers without OAuth login, such as GitHub, take an access token in `headers` instead.
 
+A remote server's `oauth` settings are optional and can be set independently:
+
+- `client_id`: Use a pre-registered public OAuth client (no client secret).
+- `callback_port`: Use a fixed local port for the OAuth callback. If your provider requires an
+  exact redirect URI, use the port in `http://127.0.0.1:<port>/callback`.
+
 ## Usage
 
 ```sh
