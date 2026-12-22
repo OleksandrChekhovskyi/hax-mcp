@@ -78,8 +78,9 @@ def modern_request(
 def is_legacy_rejection(reply: RpcReply) -> bool:
     """Whether a modern request failed because the server only speaks versions before 2026-07-28.
 
-    Modern servers also answer 400 and 404, but always with an MCP-defined error code. A server
-    that knows that code but supports only older versions lists them with UnsupportedVersion.
+    Modern servers also answer 400 and 404, but always with an MCP-defined error code.
+    UnsupportedVersion can list older versions or return an empty list, leaving the legacy
+    initialize handshake to negotiate the version.
     """
     if reply.status not in (400, 404, 405):
         return False
@@ -90,7 +91,7 @@ def is_legacy_rejection(reply: RpcReply) -> bool:
     if code == UNSUPPORTED_VERSION:
         data = error.get("data")
         supported = data.get("supported") if isinstance(data, dict) else None
-        return isinstance(supported, list) and bool(supported) and PROTOCOL_VERSION not in supported
+        return isinstance(supported, list) and PROTOCOL_VERSION not in supported
     return code not in MODERN_ERRORS and not (reply.status == 404 and code == METHOD_NOT_FOUND)
 
 
