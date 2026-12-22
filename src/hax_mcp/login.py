@@ -273,11 +273,19 @@ def login(server: Server) -> None:
     if not sys.stdin.isatty():
         raise McpError("login is interactive; run it in a terminal")
     auth = discover_authorization(server)
-    # A registered client gets whatever port is free; a metadata document lists fixed ones.
-    ports = REDIRECT_PORTS if uses_metadata_document(auth) else (0,)
+    oauth = server.oauth
+    if oauth.callback_port is not None:
+        ports = (oauth.callback_port,)
+    elif oauth.client_id is None and uses_metadata_document(auth):
+        ports = REDIRECT_PORTS
+    else:
+        ports = (0,)
     with open_listener(ports) as listener:
         redirect_uri = f"http://127.0.0.1:{listener.getsockname()[1]}/callback"
-        client = register_client(auth, redirect_uri)
+        if oauth.client_id is not None:
+            client = client_entry(auth, oauth.client_id, "none")
+        else:
+            client = register_client(auth, redirect_uri)
         verifier, challenge = pkce_pair()
         state = secrets.token_urlsafe(32)
         query = {
